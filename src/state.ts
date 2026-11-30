@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isValidEnvPattern } from "./env.ts";
+import { isValidEnvPattern, sanitizePathLists, type PathLists } from "./env.ts";
 import type { Options, ProjectSettings, Storage } from "./options.ts";
 import { projectHash, stateDir } from "./paths.ts";
 import { readShared, sharedMtime, writeShared, type SharedFile } from "./project-tracked.ts";
@@ -17,6 +17,8 @@ export interface ProjectState {
   lists: Lists;
   /** Whitelist and blacklist of environment variable names; the "forward ENV variables" mode picks one. */
   env: Lists;
+  /** This project's own `PATH` lists (entries limited, see isValidPathEntry), added to the global options. */
+  path: PathLists;
   /** Project-tracked mode: the modification time of the shared file as last read or written by this process. */
   sharedMtime?: number;
   /** Project-tracked mode: why the shared file couldn't be used (the last good settings stay in force). */
@@ -94,6 +96,7 @@ export function loadProject(directory: string, options: Options): ProjectState {
     settings: { ...options.defaults, ...(stored?.settings ?? {}), lockConfig: true },
     lists: { allow: stringList(stored?.lists?.allow), deny: stringList(stored?.lists?.deny) },
     env: envLists(stored?.env),
+    path: sanitizePathLists(stored?.path),
   };
   if (state.settings.storage === "project") refreshShared(state, true);
   return state;
@@ -110,6 +113,7 @@ function overlay(state: ProjectState, shared: SharedFile): void {
   state.settings = { ...state.settings, ...shared.settings, enabled, storage, lockConfig };
   state.lists = shared.lists;
   state.env = shared.env;
+  state.path = shared.path;
 }
 
 /**

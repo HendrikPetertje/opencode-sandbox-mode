@@ -21,13 +21,15 @@ Enter, `h` and `l` on the row switch between the two. `o` opens the folder.
 
 ## What is in the file
 
-The settings of the modal, the host allow/block lists, and the environment whitelist and blacklist.
+The settings of the modal, the host allow/block lists, the environment whitelist and blacklist, and the project's own
+[`PATH` lists](options.md#per-project) (`path.prepend`, `path.append`, `path.drop`).
 
 Not in it:
 - whether the sandbox is on (that is yours);
 - the location setting itself. The state folder keeps that pointer, so a repository can't switch itself on;
 - the config lock;
-- the plugin options (`credentialPaths`, `homeLinks`, `forwardEnv`, …), which stay in your OpenCode config.
+- the plugin options (`credentialPaths`, `homeLinks`, `forwardEnv`, `pathDrop`, `pathPrepend`, `pathAppend`, …), which
+  stay in your OpenCode config.
 
 Changes are picked up on the next command or modal refresh, so a `git pull` or an edit by hand takes effect without
 restarting. A broken file is logged and the modal shows the error; the last good settings stay in force.
@@ -48,6 +50,24 @@ Settings in a repository are written by whoever can commit to it. After a pull, 
 `networkOut: open`, or a blacklist that forwards your secrets) applies to everyone who tracks the project's settings,
 and the plugin doesn't ask for confirmation. Review changes to this file like you review CI configuration. This is
 meant for teams that already do that.
+
+## Setting it up with an assistant
+
+The plugin registers a skill, **`sandbox-project-config`**, with OpenCode while the sandbox is **off** for the project
+(with it on, `.opencode-sandbox` is read-only for the agent, so the skill is withdrawn and comes back when you turn the
+sandbox off). Ask the agent to "set up the sandbox configuration for this project" or load the skill by name. It:
+
+1. reads the project (`.tool-versions`, `package.json`, lock files, registries, how it runs) and asks what you need:
+   tools from your machine or sandbox-native ones, hosts, ports, variable names;
+2. proposes the settings, the network and environment lists and the `homeDir` files, and writes them after you agree;
+3. proposes the global options that belong to your machine (`forwardEnv`, `pathDrop`, `pathPrepend`, `homeLinks`)
+   without editing your OpenCode config unless you say yes;
+4. hands over the steps only you can do: switch **Settings location** to project-tracked, turn the sandbox on, answer the
+   first network popups, and commit.
+
+It has recipes for a Node project on host tools, a sandbox-native asdf with Node and pnpm, registry tokens, a
+TLS-inspecting proxy and dev servers. The skill never reads `.env` files, never puts secrets in tracked files and doesn't
+commit. Its text is `skills/sandbox-project-config/SKILL.md`.
 
 ## `homeDir`
 

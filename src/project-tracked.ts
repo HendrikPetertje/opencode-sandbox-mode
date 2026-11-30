@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ENV_MODES, isValidEnvPattern } from "./env.ts";
+import { ENV_MODES, isValidEnvPattern, sanitizePathLists, type PathLists } from "./env.ts";
 import { NETWORK_IN, NETWORK_OUT, type ProjectSettings } from "./options.ts";
 
 /**
@@ -30,7 +30,11 @@ export interface SharedFile {
   settings: Partial<ProjectSettings>;
   lists: Lists;
   env: Lists;
+  path: PathLists;
 }
+
+/** Settings that belong to the shared file; the rest (`enabled`, `lockConfig`, `storage`) is local. */
+export const SHARED_SETTING_KEYS = ["networkOut", "networkIn", "forwardEnvMode", ...BOOLEANS] as const;
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
 
@@ -64,6 +68,7 @@ export function readShared(project: string): { value?: SharedFile; error?: strin
         settings: sanitize(raw.settings),
         lists: { allow: strings(raw.lists?.allow), deny: strings(raw.lists?.deny) },
         env: { allow: strings(raw.env?.allow).filter(isValidEnvPattern), deny: strings(raw.env?.deny).filter(isValidEnvPattern) },
+        path: sanitizePathLists(raw.path),
       },
     };
   } catch (error) {
@@ -72,11 +77,11 @@ export function readShared(project: string): { value?: SharedFile; error?: strin
 }
 
 /** Writes the shared file (atomically) and makes sure `homeDir` exists next to it. */
-export function writeShared(project: string, state: { settings: ProjectSettings; lists: Lists; env: Lists }): void {
+export function writeShared(project: string, state: { settings: ProjectSettings; lists: Lists; env: Lists; path: PathLists }): void {
   const settings = Object.fromEntries(Object.entries(state.settings).filter(([key]) => !LOCAL_ONLY.has(key)));
   mkdirSync(homeSourceOf(project), { recursive: true });
   const path = settingsFileOf(project);
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ settings, lists: state.lists, env: state.env }, null, 2)}\n`);
+  writeFileSync(tmp, `${JSON.stringify({ settings, lists: state.lists, env: state.env, path: state.path }, null, 2)}\n`);
   renameSync(tmp, path);
 }

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { quote, seatbelt } from "../backend.ts";
 import { parseOptions } from "../options.ts";
@@ -110,6 +110,26 @@ describe("oc-sandbox-shell-exec", () => {
       const deny = run({ settings: { ...settings, forwardEnvMode: "deny" }, env: { allow: ["AWS_*"], deny: ["*_TOKEN"] } });
       expect(deny.AWS_REGION).toBe("eu");
       expect(deny.GITHUB_TOKEN).toBeUndefined();
+    }));
+
+  test("the global PATH rules apply, but a PATH given on the command line is used as it is", () =>
+    withState(() => {
+      const project = realpathSync(mkdtempSync(join(tmpdir(), "sbx-ext-path-")));
+      const processEnv = { PATH: `${homedir()}/.asdf/shims:/opt/homebrew/bin:/usr/bin` };
+      const path: ExternalProject["path"] = { drop: ["~/.asdf/*"], prepend: ["~/.asdf/shims"], append: ["/extra/bin"] };
+      const run = (args: string[]) =>
+        invocation({ parsed: parseArgs(args), cwd: project, processEnv, backend: seatbelt, entry: entry(project, { path }) }).env;
+      expect(run(["true"]).PATH).toBe(`${homeDir(project)}/.asdf/shims:/opt/homebrew/bin:/usr/bin:/extra/bin`);
+      expect(run(["PATH=/mine", "true"]).PATH).toBe("/mine");
+      // Project entries: ./ is the project.
+      const withProject = invocation({
+        parsed: parseArgs(["true"]),
+        cwd: project,
+        processEnv: { PATH: "/usr/bin" },
+        backend: seatbelt,
+        entry: entry(project, { path: { drop: [], prepend: ["./node_modules/.bin"], append: [] } }),
+      });
+      expect(withProject.env.PATH).toBe(`${project}/node_modules/.bin:/usr/bin`);
     }));
 
   test("live: runs inside the sandbox with a clean environment", () =>

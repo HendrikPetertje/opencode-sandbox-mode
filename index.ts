@@ -10,7 +10,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { backendFor, quote, type Backend, type Spec } from "./src/backend.ts";
 import { BRIDGE_SOCKET, findForwarder, prepareBridge } from "./src/bridge.ts";
-import { forwardedEnv, isValidEnvPattern } from "./src/env.ts";
+import { loadConfigSkill, SKILL_ID } from "./src/config-skill.ts";
+import { emptyPathLists, filterPath, forwardedEnv, isValidEnvPattern, isValidPathEntry, mergePathRules, PATH_KINDS, type PathKind } from "./src/env.ts";
 import { syncProjectHome } from "./src/home-sync.ts";
 import { matchesName, proxyEnv, sandboxServer } from "./src/mcp.ts";
 import { adjust, fillSettings, linkNetwork, resolveOptions, SETTING_ROWS, type Options, type SettingKey } from "./src/options.ts";
@@ -72,6 +73,8 @@ interface Copy {
   decideExternal: (directory: string, target: string) => Promise<boolean>;
   /** Restarts this copy's MCP servers (each location has its own set). */
   reloadMcp: () => Promise<unknown>;
+  /** Runs this copy's skill transform again (each location has its own skill list). */
+  reloadSkills: () => Promise<unknown>;
 }
 
 interface Shared {
@@ -169,6 +172,7 @@ export default Plugin.define({
       }
       // A cached state from an older copy of the plugin has no environment lists.
       state.env ??= { allow: [], deny: [] };
+      state.path ??= emptyPathLists();
       // Project-tracked mode: a pull or an edit by hand changed the shared file.
       const seen = state.sharedMtime;
       if (refreshShared(state)) {
@@ -405,6 +409,8 @@ export default Plugin.define({
           config: { allow: options.allow, deny: options.deny },
           env: state.env,
           envConfig: options.forwardEnv,
+          path: state.path,
+          pathConfig: { prepend: options.pathPrepend, append: options.pathAppend, drop: options.pathDrop },
         },
         tracked: { dir: sandboxDirOf(directory), exists: existsSync(sandboxDirOf(directory)), error: state.sharedError ?? null },
         keybind: options.keybind,
@@ -423,8 +429,10 @@ export default Plugin.define({
       const kind = input.kind === "deny" ? "deny" : "allow";
       const isGlobal = input.scope === "global";
       const isEnv = input.scope === "env";
+      const isPath = input.scope === "path";
+      const pathKind: PathKind = PATH_KINDS.includes(input.kind as PathKind) ? (input.kind as PathKind) : "prepend";
       const state = project(directory);
-      const lists = isGlobal ? globalLists() : isEnv ? state.env : state.lists;
+      const lists: Record<string, string[]> = isGlobal ? globalLists() : isEnv ? state.env : isPath ? state.path : state.lists;
       const persist = () => {
         try {
           if (isGlobal) saveGlobal(globalLists());
@@ -434,9 +442,9 @@ export default Plugin.define({
         }
         emit("changed", {});
       };
-      // Environment variable names and host regexes are checked differently.
-      const valid = (pattern: string) => (isEnv ? isValidEnvPattern(pattern) : isValid(pattern));
-      return { list: lists[kind], kind, state, persist, valid };
+      // Host regexes, environment variable names and PATH entries are checked differently.
+      const valid = (pattern: string) => (isEnv ? isValidEnvPattern(pattern) : isPath ? isValidPathEntry(pathKind, pattern) : isValid(pattern));
+      return { list: lists[isPath ? pathKind : kind]!, kind, state, persist, valid };
     };
     const projectOf = async (input: any) =>
       project(input?.sessionID ? await sessionDir(input.sessionID, input?.directory) : input?.directory ?? fallbackDir());
@@ -489,6 +497,7 @@ export default Plugin.define({
             settings: state.settings,
             env: state.env,
             forwardEnv: config.forwardEnv,
+            path: mergePathRules({ drop: config.pathDrop, prepend: config.pathPrepend, append: config.pathAppend }, state.path),
             credentialPaths: config.credentialPaths.map(expandHome),
             homeLinks: config.homeLinks,
             proxy,
@@ -519,6 +528,7 @@ export default Plugin.define({
         emit("changed", {});
         await beat();
         await reloadMcp();
+        await reloadSkills();
         return statePayload(input ?? {});
       },
       setSetting: async (input: any) => {
@@ -728,6 +738,7 @@ export default Plugin.define({
       decideMcp,
       decideExternal,
       reloadMcp: () => ctx.mcp.reload(),
+      reloadSkills: () => ctx.skill.reload(),
     };
     shared.copies.push(copy);
 
@@ -817,6 +828,11 @@ export default Plugin.define({
           { mode: settings.forwardEnvMode, allow: state.env.allow, deny: state.env.deny, always: config.forwardEnv },
         );
         env.HOME = home ?? event.env.HOME ?? process.env.HOME ?? homedir();
+        env.PATH = filterPath(
+          env.PATH,
+          mergePathRules({ drop: config.pathDrop, prepend: config.pathPrepend, append: config.pathAppend }, state.path),
+          { sandbox: home ?? homedir(), real: homedir(), project: owner.directory },
+        );
         const spec: Spec = {
           project: owner.directory,
           cwd: event.cwd,
@@ -875,6 +891,29 @@ export default Plugin.define({
         log("lock.deny", { sessionID: event.sessionID, action: event.action, path: hit });
       } catch (error) {
         logError("config lock check", error);
+      }
+    });
+
+    // The sandbox-project-config skill helps write a project's .opencode-sandbox folder, which is read-only for the agent
+    // while the sandbox is on: so the skill only exists while the sandbox is off for this location's project.
+    const reloadSkills = async () => {
+      await Promise.allSettled(
+        shared.copies.map((entry) => entry.reloadSkills().catch((error: unknown) => logError("reloading skills", error))),
+      );
+    };
+    const skill = await ctx.skill.transform((editor) => {
+      try {
+        const present = editor.get(SKILL_ID);
+        if (project(fallbackDir()).settings.enabled) {
+          if (present) editor.remove(SKILL_ID);
+          return;
+        }
+        if (present) return;
+        const info = loadConfigSkill();
+        if (info) editor.add(info as any);
+        else logError(`skill ${SKILL_ID} could not be loaded`);
+      } catch (error) {
+        logError("skill transform", error);
       }
     });
 
@@ -977,7 +1016,7 @@ export default Plugin.define({
 
     return async () => {
       shared.copies = shared.copies.filter((entry) => entry !== copy);
-      await Promise.allSettled([before.dispose(), after.dispose(), shellHook.dispose(), permission.dispose(), webfetchPermission.dispose(), mcp.dispose(), registration.dispose()]);
+      await Promise.allSettled([before.dispose(), after.dispose(), shellHook.dispose(), permission.dispose(), webfetchPermission.dispose(), mcp.dispose(), skill.dispose(), registration.dispose()]);
     };
   },
 });

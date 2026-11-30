@@ -18,6 +18,9 @@ Options go in the plugin's entry in `opencode.jsonc`. All are optional. The ones
 | `credentialPaths` | `~/.ssh`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.config/gh`, `~/.gnupg`, `~/.docker/config.json`, `~/.kube`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.local/share/opencode/auth.json` | Replaces the default list, so repeat the defaults you want to keep |
 | `homeLinks` | `[]` | Paths in your real home (`~/...`) that are symlinked into the sandbox home at the same relative path, so tools still find their config there. Skipped if the path is missing, outside your home, or inside a credential path |
 | `forwardEnv` | `[]` | Environment variable names (`*` at the start or end matches) that are passed on to every sandboxed command, in every project and mode. A project blacklist still wins |
+| `pathDrop` | `[]` | Entries of your own `PATH` to remove. `*` matches anything, `~` is your real home. See [`PATH`](#path) |
+| `pathPrepend` | `[]` | Entries put in front of `PATH`. `~` is the sandbox home |
+| `pathAppend` | `[]` | Entries put behind `PATH`. `~` is the sandbox home |
 | `sandboxMcp` | `[]` | Local MCP servers that only start inside the sandbox: a name (`*` matches anything) or `{ "name": "...", "args": ["..."] }`. See [MCP servers](mcp.md) |
 | `allow` | `[]` | Global allowlist entries (regexes on `host:port`) |
 | `deny` | `[]` | Global blocklist entries (regexes on `host:port`) |
@@ -50,6 +53,61 @@ mode is, for things that depend on your own setup such as a TLS-inspection CA bu
 ```
 
 Avoid broad patterns such as `HOMEBREW_*`: they also pick up tokens (`HOMEBREW_GITHUB_API_TOKEN`).
+
+## `PATH`
+
+`PATH` is always passed on (it is part of the baseline), so tools installed under your home, such as asdf or nvm, are
+found and run from there, read-only. Three global options reshape it for the sandboxed commands, the agent's and your
+`oc-sandbox` ones. Like `forwardEnv` they depend on your own machine, so they are not part of
+[project-tracked settings](project-tracked.md):
+
+```jsonc
+"pathDrop": ["~/.asdf/*"],          // remove host entries
+"pathPrepend": ["~/.asdf/shims"],   // put these in front
+"pathAppend": ["/opt/tools/bin"]    // put these behind
+```
+
+- **`pathDrop`** entries are patterns tested against each entry of your `PATH`: `*` matches anything (also `/`), `~` is your
+  real home, and a trailing slash doesn't matter. `~/.asdf/*` removes everything under `~/.asdf`, but not `~/.asdf` itself.
+- **`pathPrepend`** and **`pathAppend`** take plain paths. `~` is the **sandbox home** (your real home when the
+  project has Sandbox home off), so `~/.asdf/shims` is the sandbox's own copy; `./…` is the project.
+- The order is: what is left after `pathDrop`, with the prepended entries in front and the appended ones behind.
+  Duplicates are removed, so an entry that is already there moves.
+- A `PATH=…` given on the `oc-sandbox` command line is used as it is.
+- Nothing checks that what you drop isn't needed: dropping `/usr/bin` leaves the sandbox without `ls`.
+
+### Per project
+
+The settings modal has three list rows, **PATH prepend**, **PATH append** and **PATH drop**, for entries of one project
+(`a` add, `e` edit, `dd` remove). They add to the global options, and the project's entries are outermost: the
+project's prepended entries go in front of the global ones, the global appended entries come before the project's, and
+the drops of both apply. They are saved with the project's other lists, also in
+[project-tracked settings](project-tracked.md), where a team shares them.
+
+Because a project's lists can come from a repository, they are more limited than the global options:
+
+- `prepend` and `append` take `~/…` (the sandbox home, e.g. `~/.asdf/shims`) and `./…` (inside the project, e.g.
+  `./node_modules/.bin`). Absolute host paths and `..` are not allowed: those belong in the global options, because they
+  depend on your machine.
+- `drop` takes any pattern; it can only remove entries.
+- Entries that don't fit are ignored.
+
+### Recipe: a sandbox-native asdf
+
+By default asdf runs from your host (`PATH` has `~/.asdf/shims` and the installs). To give each project's sandbox its
+own plugins and installs, in the sandbox home, drop the host entries and put the sandbox's shims in front. For one
+project, add `~/.asdf/*` to **PATH drop** and `~/.asdf/shims` to **PATH prepend**, or for all of them:
+
+```jsonc
+"pathDrop": ["~/.asdf/*"],
+"pathPrepend": ["~/.asdf/shims"]
+```
+
+Don't forward `ASDF_DATA_DIR`, so asdf uses `$HOME/.asdf`, which is the sandbox home. In the sandbox, `asdf plugin add
+nodejs` and `asdf install` then fill that folder. Put a `.tool-versions` in
+[`homeDir`](project-tracked.md#homedir) or in the project. With network out on `ask`, the first run asks for the plugin
+repository's host (`github.com:443`) and the download host. Each sandbox keeps its own copy, which uses disk space; see
+[Maintenance](maintenance.md#all-sandboxes).
 
 ## Recipe: your `~/.npmrc` in every sandbox
 

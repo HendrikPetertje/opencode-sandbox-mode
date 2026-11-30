@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { envMatches, forwardedEnv, isValidEnvPattern } from "./env.ts";
+import { envMatches, filterPath, forwardedEnv, isValidEnvPattern, isValidPathEntry, mergePathRules, sanitizePathLists } from "./env.ts";
 
 const source = {
   PATH: "/usr/bin",
@@ -47,5 +47,73 @@ describe("env forwarding", () => {
   test("a project blacklist wins over the global list", () => {
     const env = forwardedEnv(source, { mode: "deny", allow: [], deny: ["NODE_EXTRA_CA_CERTS"], always: ["NODE_EXTRA_CA_CERTS"] });
     expect(env.NODE_EXTRA_CA_CERTS).toBeUndefined();
+  });
+});
+
+describe("PATH filtering", () => {
+  const homes = { sandbox: "/state/homes/abc", real: "/Users/me" };
+  const path = "/Users/me/.asdf/shims:/Users/me/.asdf/installs/nodejs/24/bin:/opt/homebrew/bin:/usr/bin:/bin:/Users/me/.asdf/shims/";
+
+  test("without rules PATH stays as it is, minus duplicates and empty entries", () => {
+    expect(filterPath("/usr/bin::/bin:/usr/bin", { drop: [], prepend: [], append: [] }, homes)).toBe("/usr/bin:/bin");
+  });
+
+  test("drop patterns: ~ is your real home, * matches anything, a trailing slash doesn't matter", () => {
+    expect(filterPath(path, { drop: ["~/.asdf/*"], prepend: [], append: [] }, homes)).toBe("/opt/homebrew/bin:/usr/bin:/bin");
+    expect(filterPath(path, { drop: ["/opt/homebrew/bin", "~/.asdf/shims"], prepend: [], append: [] }, homes)).toBe(
+      "/Users/me/.asdf/installs/nodejs/24/bin:/usr/bin:/bin",
+    );
+    expect(filterPath(path, { drop: ["*/bin"], prepend: [], append: [] }, homes)).toBe("/Users/me/.asdf/shims");
+  });
+
+  test("prepend and append: ~ is the sandbox home; an entry that is already there moves", () => {
+    expect(filterPath("/usr/bin:/bin", { drop: [], prepend: ["~/.asdf/shims"], append: ["/extra/bin"] }, homes)).toBe(
+      "/state/homes/abc/.asdf/shims:/usr/bin:/bin:/extra/bin",
+    );
+    expect(filterPath("/usr/bin:/bin", { drop: [], prepend: ["/bin"], append: [] }, homes)).toBe("/bin:/usr/bin");
+  });
+
+  test("the sandbox-native asdf recipe", () => {
+    expect(filterPath(path, { drop: ["~/.asdf/*"], prepend: ["~/.asdf/shims"], append: [] }, homes)).toBe(
+      "/state/homes/abc/.asdf/shims:/opt/homebrew/bin:/usr/bin:/bin",
+    );
+  });
+
+  test("no PATH at all gives just the added entries", () => {
+    expect(filterPath(undefined, { drop: [], prepend: ["~/bin"], append: [] }, homes)).toBe("/state/homes/abc/bin");
+  });
+
+  test("./ entries are inside the project", () => {
+    expect(filterPath("/usr/bin", { drop: [], prepend: ["./node_modules/.bin"], append: [] }, { ...homes, project: "/work/app" })).toBe(
+      "/work/app/node_modules/.bin:/usr/bin",
+    );
+  });
+
+  test("a project may only add ~/ and ./ entries, and no .. or colons; drop takes any pattern", () => {
+    for (const kind of ["prepend", "append"] as const) {
+      for (const ok of ["~", "~/.asdf/shims", ".", "./node_modules/.bin"]) expect(isValidPathEntry(kind, ok)).toBe(true);
+      for (const bad of ["", "/opt/tools/bin", "bin", "~/../x", "./a/../../b", "~/a:b", "../x"]) expect(isValidPathEntry(kind, bad)).toBe(false);
+    }
+    for (const ok of ["~/.asdf/*", "/opt/homebrew/bin", "*/bin"]) expect(isValidPathEntry("drop", ok)).toBe(true);
+    expect(isValidPathEntry("drop", "")).toBe(false);
+    expect(isValidPathEntry("drop", "a:b")).toBe(false);
+  });
+
+  test("sanitizing keeps the valid entries, and a missing block gives empty lists", () => {
+    expect(sanitizePathLists({ prepend: ["~/a", "/abs", 3, " ./b "], append: "nope", drop: ["x", ""] })).toEqual({
+      prepend: ["~/a", "./b"],
+      append: [],
+      drop: ["x"],
+    });
+    expect(sanitizePathLists(undefined)).toEqual({ prepend: [], append: [], drop: [] });
+  });
+
+  test("merging: the project's entries are outermost, both ways, and drops add up", () => {
+    expect(
+      mergePathRules(
+        { drop: ["g"], prepend: ["~/global-front"], append: ["/global/back"] },
+        { drop: ["p"], prepend: ["~/project-front"], append: ["./project-back"] },
+      ),
+    ).toEqual({ drop: ["g", "p"], prepend: ["~/project-front", "~/global-front"], append: ["/global/back", "./project-back"] });
   });
 });

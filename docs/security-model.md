@@ -101,4 +101,8 @@ outside the sandbox. A command that was meant to be sandboxed but couldn't be wr
 - **Without sandbox home**, `zsh -c` still reads `~/.zshenv`. If that file is inside a credential path, every command
   prints a permission error.
 - **Host tools on `PATH`.** `PATH` is passed on as it is, so tools installed under your home (asdf, nvm) still run from
-  there, read-only. Installing into them from the sandbox fails.
+  there, read-only. Installing into them from the sandbox fails. To use the sandbox's own copies instead, see the
+  [`PATH` options](options.md#path).
+- **A tracked `PATH`.** A project's own `PATH` lists (in project-tracked settings) may only add entries inside the
+  sandbox home or the project, never an absolute host path, so a repository can't put a directory of its choice in
+  front of your tools. It can still point at a directory inside the project, which the agent can write.

@@ -14,7 +14,7 @@ import { COMMAND, guide, PREFIX, PREFIX_PLACEHOLDER } from "./src/oc-sandbox-she
 import { stateDir } from "./src/paths.ts";
 import type { ProjectSettings, SettingRow } from "./src/options.ts";
 import { isValid } from "./src/patterns.ts";
-import { isValidEnvPattern } from "./src/env.ts";
+import { isValidEnvPattern, isValidPathEntry, type PathKind } from "./src/env.ts";
 import type { SandboxInfo } from "./src/sandboxes.ts";
 import { SandboxMode } from "./src/rpc.ts";
 
@@ -39,7 +39,7 @@ interface Payload {
   enabled: boolean;
   settings: ProjectSettings;
   rows: SettingRow[];
-  lists: { project: Lists; global: Lists; config: Lists; env: Lists; envConfig: string[] };
+  lists: { project: Lists; global: Lists; config: Lists; env: Lists; envConfig: string[]; path: Record<string, string[]>; pathConfig: Record<string, string[]> };
   /** The project's `.opencode-sandbox` folder (project-tracked settings and homeDir). */
   tracked?: { dir: string; exists: boolean; error: string | null };
   keybind: string;
@@ -54,7 +54,7 @@ interface Payload {
   sandboxCount?: number;
 }
 
-type ListView = { scope: "project" | "global" | "env"; kind: "allow" | "deny" };
+type ListView = { scope: "project" | "global" | "env" | "path"; kind: "allow" | "deny" | "prepend" | "append" | "drop" };
 
 const ICON = {
   cube: "\u{F01A7}",
@@ -106,15 +106,19 @@ const VALUE_COLOR: Record<string, unknown> = {
 
 const listKey = (row: SettingRow["key"]): ListView | undefined => {
   const match = /^list:(project|global):(allow|deny)$/.exec(row);
-  return match ? { scope: match[1] as ListView["scope"], kind: match[2] as ListView["kind"] } : undefined;
+  if (match) return { scope: match[1] as ListView["scope"], kind: match[2] as ListView["kind"] };
+  const path = /^list:path:(prepend|append|drop)$/.exec(row);
+  return path ? { scope: "path", kind: path[1] as ListView["kind"] } : undefined;
 };
 const listTitle = (view: ListView) =>
   view.scope === "env"
     ? `Environment ${view.kind === "allow" ? "whitelist" : "blacklist"}`
-    : `${view.scope === "project" ? "Project" : "Global"} ${view.kind === "allow" ? "allowlist" : "blocklist"}`;
+    : view.scope === "path"
+      ? `PATH ${view.kind}`
+      : `${view.scope === "project" ? "Project" : "Global"} ${view.kind === "allow" ? "allowlist" : "blocklist"}`;
 
 /** What the add prompt starts with. */
-const list0 = (view: ListView) => (view.scope === "env" ? "" : "^");
+const list0 = (view: ListView) => (view.scope === "project" || view.scope === "global" ? "^" : "");
 
 /** The state folder as shown in settings, with the home folder as `~`. */
 function stateFolderLabel(): string {
@@ -331,6 +335,7 @@ export default Plugin.define({
       const configEntries = () => {
         const v = view();
         if (v?.scope === "env") return state()?.lists.envConfig ?? [];
+        if (v?.scope === "path") return state()?.lists.pathConfig[v.kind] ?? [];
         return v?.scope === "global" ? state()?.lists.config[v.kind] ?? [] : [];
       };
       const length = () => (inSandboxes() ? sbx()!.length : view() ? entries().length : state()?.rows.length ?? 0);
@@ -514,18 +519,27 @@ export default Plugin.define({
         const list = view()!;
         const index = entry();
         const env = list.scope === "env";
+        const path = list.scope === "path";
         const result = await context.ui.dialog.prompt({
           title,
-          description: env
-            ? "An environment variable name; * is allowed at the start or the end, for example AWS_* or *_TOKEN"
-            : "A regex tested against host:port, for example ^registry\\.npmjs\\.org:443$ or \\.example\\.com:443$",
-          placeholder: env ? "AWS_*" : "^www\\.example\\.com:443$",
+          description: path
+            ? list.kind === "drop"
+              ? "A pattern for entries of your own PATH to remove; * matches anything and ~ is your real home, for example ~/.asdf/*"
+              : "An entry for PATH: ~/… is the sandbox home (~/.asdf/shims) and ./… is the project (./node_modules/.bin). No absolute paths, no .."
+            : env
+              ? "An environment variable name; * is allowed at the start or the end, for example AWS_* or *_TOKEN"
+              : "A regex tested against host:port, for example ^registry\\.npmjs\\.org:443$ or \\.example\\.com:443$",
+          placeholder: path ? (list.kind === "drop" ? "~/.asdf/*" : "~/.asdf/shims") : env ? "AWS_*" : "^www\\.example\\.com:443$",
           value,
         });
         const pattern = result?.trim();
-        const valid = (text: string) => (env ? isValidEnvPattern(text) : isValid(text));
+        const valid = (text: string) => (path ? isValidPathEntry(list.kind as PathKind, text) : env ? isValidEnvPattern(text) : isValid(text));
         if (pattern && !valid(pattern)) {
-          context.ui.toast.show({ variant: "error", title: "Sandbox", message: env ? `Not a valid variable name: ${pattern}` : `Not a valid regex: ${pattern}` });
+          context.ui.toast.show({
+            variant: "error",
+            title: "Sandbox",
+            message: path ? `Not a valid PATH entry: ${pattern}` : env ? `Not a valid variable name: ${pattern}` : `Not a valid regex: ${pattern}`,
+          });
         }
         return { list, index, pattern: pattern && valid(pattern) ? pattern : undefined };
       };
@@ -616,8 +630,9 @@ export default Plugin.define({
         }
         const list = listKey(setting.key);
         if (list) {
-          const count = state()?.lists[list.scope][list.kind].length ?? 0;
-          const extra = list.scope === "global" ? state()?.lists.config[list.kind].length ?? 0 : 0;
+          const count = (state()?.lists[list.scope] as any)?.[list.kind]?.length ?? 0;
+          const extra =
+            list.scope === "global" ? state()?.lists.config[list.kind as "allow" | "deny"].length ?? 0 : list.scope === "path" ? state()?.lists.pathConfig[list.kind]?.length ?? 0 : 0;
           return `${count} ${count === 1 ? "entry" : "entries"}${extra ? ` + ${extra} from config` : ""} ›`;
         }
         const value = state()?.settings[setting.key as keyof ProjectSettings];
@@ -703,7 +718,9 @@ export default Plugin.define({
               backgroundColor={index === entry() ? (COLOR.surface as any) : undefined}
               onMouseUp={() => setEntry(index)}
             >
-              <text fg={(view()!.kind === "allow" ? COLOR.foam : COLOR.love) as any}>{view()!.kind === "allow" ? "✓" : "✗"}</text>
+              <text fg={(view()!.kind === "allow" ? COLOR.foam : view()!.kind === "deny" ? COLOR.love : COLOR.iris) as any}>
+                {view()!.kind === "allow" ? "✓" : view()!.kind === "deny" ? "✗" : "›"}
+              </text>
               <text fg={ctx.theme.text.base as any}>{pattern}</text>
             </box>
           ))}

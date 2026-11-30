@@ -41,6 +41,10 @@ export interface Options {
   homeLinks: string[];
   /** Environment variable names (`*` at the start or end matches) passed on to every sandboxed command, in every project. */
   forwardEnv: string[];
+  /** Entries of your own `PATH` to remove (`*` matches anything, `~` is your home), put in front, and put behind. See env.ts. */
+  pathDrop: string[];
+  pathPrepend: string[];
+  pathAppend: string[];
   /** Local MCP servers (`*` matches anything in the name) that only start inside the sandbox, with extra arguments for the sandboxed command. */
   sandboxMcp: { name: string; args: string[] }[];
   allow: string[];
@@ -148,6 +152,9 @@ export function parseOptions(raw: Record<string, unknown> | undefined): Options 
     credentialPaths: strings(options.credentialPaths) ?? DEFAULT_CREDENTIALS,
     homeLinks: strings(options.homeLinks) ?? [],
     forwardEnv: (strings(options.forwardEnv) ?? []).filter(isValidEnvPattern),
+    pathDrop: strings(options.pathDrop) ?? [],
+    pathPrepend: strings(options.pathPrepend) ?? [],
+    pathAppend: strings(options.pathAppend) ?? [],
     sandboxMcp: mcpEntries(options.sandboxMcp),
     allow: strings(options.allow) ?? [],
     deny: strings(options.deny) ?? [],
@@ -169,6 +176,9 @@ export interface SettingRow {
     | "list:project:deny"
     | "list:global:allow"
     | "list:global:deny"
+    | "list:path:prepend"
+    | "list:path:append"
+    | "list:path:drop"
     | "copyCommand"
     | "openState"
     | "removeFiles"
@@ -213,6 +223,19 @@ export const SETTING_ROWS: SettingRow[] = [
   { key: "list:project:deny", label: "Project blocklist", description: "Regexes on host:port this project may never connect to" },
   { key: "list:global:allow", label: "Global allowlist", description: "Allowed in every project" },
   { key: "list:global:deny", label: "Global blocklist", description: "Blocked in every project" },
+  {
+    key: "list:path:prepend",
+    label: "PATH prepend",
+    description:
+      "Entries put in front of PATH in this project, in front of the global pathPrepend option. ~/… is the sandbox home (~/.asdf/shims) and ./… is the project (./node_modules/.bin). Absolute paths and .. aren't allowed here: they belong in the global options",
+  },
+  { key: "list:path:append", label: "PATH append", description: "Entries put behind PATH in this project. Same ~/… and ./… forms as PATH prepend" },
+  {
+    key: "list:path:drop",
+    label: "PATH drop",
+    description:
+      "Patterns for entries of your own PATH to remove in this project, on top of the global pathDrop option. * matches anything and ~ is your real home: ~/.asdf/* removes your host asdf",
+  },
   {
     key: "copyCommand",
     label: "Run your own commands",

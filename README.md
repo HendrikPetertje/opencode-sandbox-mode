@@ -89,7 +89,7 @@ Every setting, with the keys of the modal, is in [Settings](docs/settings.md).
 | --- | --- |
 | [Settings](docs/settings.md) | The modal, every setting, allow/block lists, the ask popup, forwarded environment variables, the config lock |
 | [Running your own commands](docs/oc-sandbox.md) | `oc-sandbox`: install, usage, how it relates to the agent's sandbox |
-| [Project-tracked settings](docs/project-tracked.md) | Keep settings in the repository, and the `homeDir` template for the sandbox home |
+| [Project-tracked settings](docs/project-tracked.md) | Keep settings in the repository, the `sandbox-project-config` skill that sets it up with an assistant, and the `homeDir` template for the sandbox home |
 | [MCP servers](docs/mcp.md) | Run local MCP servers inside the sandbox |
 | [Options](docs/options.md) | Every plugin option, and recipes (`~/.npmrc`, CA bundles, a git-ignored config file) |
 | [Security model](docs/security-model.md) | What the sandbox protects and what it doesn't, Linux differences, auto-mode, failure behaviour |

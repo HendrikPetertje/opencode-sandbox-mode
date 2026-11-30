@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { homedir, constants } from "node:os";
 import { backendFor, quote, type Backend, type Spec } from "../backend.ts";
 import { findForwarder } from "../bridge.ts";
-import { forwardedEnv } from "../env.ts";
+import { filterPath, forwardedEnv, type PathRules } from "../env.ts";
 import { syncProjectHome } from "../home-sync.ts";
 import { proxyEnv } from "../mcp.ts";
 import { linkNetwork, type ProjectSettings } from "../options.ts";
@@ -26,6 +26,8 @@ export interface ExternalProject {
   env: { allow: string[]; deny: string[] };
   /** The global `forwardEnv` option. */
   forwardEnv: string[];
+  /** The global `pathDrop`, `pathPrepend` and `pathAppend` options plus the project's own lists, merged. */
+  path?: PathRules;
   credentialPaths: string[];
   homeLinks: string[];
   /** Ask mode: the project's proxy for these commands. `dir` (Linux) holds its unix socket for the bridge. */
@@ -111,9 +113,12 @@ export function invocation(input: {
   };
 
   const env = forwardedEnv(processEnv, { mode: settings.forwardEnvMode, allow: entry.env.allow, deny: entry.env.deny, always: entry.forwardEnv });
+  const sandboxHome = home ?? processEnv.HOME ?? homedir();
+  env.PATH = filterPath(env.PATH, entry.path ?? { drop: [], prepend: [], append: [] }, { sandbox: sandboxHome, real: homedir(), project: entry.directory });
+  // A PATH given on the command line is yours and is used as it is.
   Object.assign(env, parsed.env);
   // What follows can't be overridden from the command line.
-  env.HOME = home ?? processEnv.HOME ?? homedir();
+  env.HOME = sandboxHome;
   env.PWD = cwd;
   env.OPENCODE_SANDBOX = backend.name;
 

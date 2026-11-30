@@ -86,6 +86,25 @@ describe("project-tracked settings", () => {
       expect(readShared(project).error).toBeDefined();
     }));
 
+  test("a shared file's path block is read and written, and entries a project may not have are dropped", () =>
+    withState((project) => {
+      mkdirSync(sandboxDirOf(project), { recursive: true });
+      writeFileSync(
+        settingsFileOf(project),
+        JSON.stringify({ path: { prepend: ["~/.asdf/shims", "/opt/evil/bin", "../up"], append: ["./tools"], drop: ["~/.asdf/*"] } }),
+      );
+      const state = loadProject(project, options);
+      setStorage(state, "project");
+      expect(state.path).toEqual({ prepend: ["~/.asdf/shims"], append: ["./tools"], drop: ["~/.asdf/*"] });
+
+      state.path.prepend.push("./node_modules/.bin");
+      saveProject(state);
+      expect(JSON.parse(readFileSync(settingsFileOf(project), "utf8")).path.prepend).toEqual(["~/.asdf/shims", "./node_modules/.bin"]);
+      // Local mode keeps them too.
+      setStorage(state, "local");
+      expect(loadProject(project, options).path.prepend).toEqual(["~/.asdf/shims", "./node_modules/.bin"]);
+    }));
+
   test("back to local keeps the current settings in the state folder", () =>
     withState((project) => {
       const state = loadProject(project, options);

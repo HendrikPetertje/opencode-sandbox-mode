@@ -36,6 +36,7 @@ The modal uses a wider dialog when the terminal is at least 124 columns wide.
 | MCP writes to project | off | Sandboxed MCP servers of this project may write to the project folder and start in it. See [MCP servers](mcp.md) |
 | Settings location | local | `local` or `project-tracked`. See [Project-tracked settings](project-tracked.md) |
 | Project and global allow/block lists | | See [Allow and block lists](#allow-and-block-lists) |
+| PATH prepend, PATH append, PATH drop | | This project's entries for `PATH`, on top of the global options. See [`PATH`](options.md#per-project) |
 | Run your own commands | | Enter copies `oc-sandbox -- `. See [Running your own commands](oc-sandbox.md) |
 | Open state folder | | Opens the plugin's state folder in your file manager |
 | Remove sandbox files for this project | | Only while the sandbox is off. See [Maintenance](maintenance.md) |
@@ -131,6 +132,8 @@ project and every mode, is never copied into a project's lists, and a project bl
 
 `HOME`, the proxy variables and `OPENCODE_SANDBOX` are set by the sandbox. Variables starting with `OPENCODE_` are never
 passed on (they can carry OpenCode's server password). The command is started with `env -i`, so nothing else leaks in.
+`PATH` can also be filtered and extended, with the global [`pathDrop`, `pathPrepend` and `pathAppend`](options.md#path)
+options and per project (**PATH prepend**, **PATH append**, **PATH drop**).
 
 ## Config lock
 
