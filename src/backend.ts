@@ -20,6 +20,8 @@ export interface Spec {
   credentialPaths: string[];
   /** Read-only for the shell, also under writable folders. Empty when the config lock is off. */
   lockedPaths: string[];
+  /** The project's `.opencode-sandbox` folder: read-only whatever the config lock says (it can hold the sandbox's own settings). */
+  readOnlyDir?: string;
 }
 
 export interface Backend {
@@ -64,6 +66,7 @@ export function seatbeltProfile(spec: Spec): string {
     // The sandbox home lives inside the locked plugin state folder.
     if (spec.home) lines.push(`(allow file-write* (subpath ${sb(real(spec.home))}))`);
   }
+  if (spec.readOnlyDir) lines.push(`(deny file-write* (subpath ${sb(real(spec.readOnlyDir))}))`);
   if (settings.blockCredentials && spec.credentialPaths.length > 0) {
     lines.push(`(deny file-read* file-write* ${spec.credentialPaths.map((path) => `(subpath ${sb(real(path))})`).join(" ")})`);
   }
@@ -123,6 +126,8 @@ export function bwrapArgs(spec: Spec): string[] {
     for (const { path } of protectedPaths(spec.project)) if (existsSync(path)) args.push("--ro-bind", path, path);
   }
   for (const path of spec.lockedPaths) if (existsSync(path)) args.push("--ro-bind", path, path);
+  // Where it doesn't exist yet it can't be mounted over: the agent could create it (see the README).
+  if (spec.readOnlyDir && existsSync(spec.readOnlyDir)) args.push("--ro-bind", spec.readOnlyDir, spec.readOnlyDir);
   if (spec.home && spec.lockedPaths.length > 0) args.push("--bind", spec.home, spec.home);
   if (settings.blockCredentials) {
     for (const path of spec.credentialPaths) {

@@ -2,7 +2,10 @@
 
 Read this before changing the plugin. It explains how the files fit together,
 the flows, the decisions behind them, and the traps. User-facing docs are in
-`README.md`.
+`README.md` (overview, install, quick start) and `docs/` (settings, oc-sandbox,
+project-tracked settings, MCP, options, security model, maintenance). Keep them
+in step with behaviour changes: a setting or option is documented in
+`docs/settings.md` or `docs/options.md`, and a limit in `docs/security-model.md`.
 
 ## What it is
 
@@ -42,6 +45,10 @@ user commits and pushes himself (GPG signing), agents never commit.
 | `src/rpc.ts` | `Rpc.define`: methods `state`, `toggle`, `setSetting`, `listAdd`, `listEdit`, `listRemove`, `listPromote`, `answer`, `release`, `removeFiles` (this project), `sandboxes` (list all), `removeSandbox` (by hash; refuses live ones); events `changed`, `ask`, `failed`, `halted`. Loose `{type:"object"}` schemas. | `@opencode/plugin/rpc` |
 | `src/sandboxes.ts` | All sandboxes on the machine: per-process heartbeat files (`live/<pid>.json`: pid, time, projects with the sandbox on; `writeLive`, `readLive` drops dead or stale ones), `listSandboxes` (from `projects/*.json` and `homes/*`; `SandboxInfo`: exists, enabled, here/elsewhere/live, counts), `countSandboxes`. Used by the `sandboxes` and `removeSandbox` RPCs and the list view in the modal. | `paths.ts`, `state.ts` |
 | `src/mcp.ts` | Wraps local MCP servers: `matchesName` (`*` globs), `sandboxServer` (backend `wrapArgv` around the server's argv, HOME = `state/mcp/<name>/<project hash>`, cwd = HOME, or the project with `mcpProjectWrite` (then the project is the writable folder, `protectHooks` is on and the lock still covers `.opencode` and `opencode.json(c)`), proxy env incl. `NODE_USE_ENV_PROXY=1`, `args` appended), `proxyEnv` (also used for shell commands). Network is `ask` through the project's proxy, or `closed` without a proxy port. | `backend.ts`, `paths.ts` |
+| `src/oc-sandbox-shell-exec/` | **Everything for `oc-sandbox`** (commands you run from your own terminal). `config.ts`: all names, texts and knobs (command name, prefix, env allowlist, usage, install line, the guide the modal shows); the TUI and server read them from here. `index.ts`: `ExternalProject` (what a heartbeat publishes per project), `readExternal`, `parseArgs`, `pickProject`, `invocation` (spec + clean env), `run` (the command). `cli.ts`: entry (`run` + exit code). `oc-sandbox.sh`: the sourced shell function (bun, else node 24). Its tests: `index.test.ts`. The server side (per-project proxy, `decideExternal`, the `external` part of the heartbeat) is in `index.ts`. | `backend.ts`, `bridge.ts`, `mcp.ts` (`proxyEnv`), `options.ts`, `paths.ts`, `sandboxes.ts`, `state.ts` |
+| `src/env.ts` | "Forward ENV variables": `BASE_ENV` (the baseline), `NEVER_ENV` (`OPENCODE_*`), `isValidEnvPattern`, `envMatches` (`*` at the start/end, case-sensitive), `forwardedEnv(source, { mode, allow, deny, always })`. Used by the shell hook and by `oc-sandbox`. Off = baseline + global `forwardEnv`; allow adds matches; deny = everything except matches (baseline stays, so a blacklist wins over the global list but not over the baseline). | - |
+| `src/project-tracked.ts` | Project-tracked mode: paths (`.opencode-sandbox/`, `sandbox.settings.json`, `homeDir/`), `readShared` (sanitizes: known keys and valid values only), `writeShared` (atomic, also makes `homeDir`), `sharedMtime`. `LOCAL_ONLY` keys (`enabled`, `lockConfig`, `storage`) never go in the file. | `env.ts`, `options.ts` |
+| `src/home-sync.ts` | `syncHomeDir` / `syncProjectHome`: copies `homeDir` files into the sandbox home one way. Manifest (`homes/<hash>.sync.json`, outside the home) holds `size:mtime` of what was copied; a file is copied when missing or when its source signature changed. Never follows symlinks (source symlinks are skipped; a symlink in the home is replaced at a file's place, and a symlinked folder makes the file skip), because it runs outside the sandbox. | `state.ts`, `project-tracked.ts` |
 | `src/sandbox.test.ts` | `bun test`: patterns, options, profiles, proxy (CONNECT, SOCKS5), a live Seatbelt run on macOS. | pure modules |
 
 ## Concepts
@@ -71,9 +78,12 @@ user commits and pushes himself (GPG signing), agents never commit.
    (the user's `!` command): project = deepest known session directory around
    the cwd, no session, so ask mode gets no proxy (acts as closed).
 3. Project disabled, or `shared.problem` set -> return (command runs normally).
-4. Build a `Spec`: settings, synthetic HOME (`homes/<projectHash>`, also set as
-   `env.HOME`), credential/extra paths (from the **current** options).
-5. Ask mode with a session: `proxyFor(runtime)` -> set `HTTP(S)_PROXY`,
+4. Build a `Spec`: settings, synthetic HOME (`homes/<projectHash>`; project-tracked: `syncProjectHome` copies `homeDir` in
+   after `homeLinks`), credential/extra paths (from the **current** options), `readOnlyDir` (`.opencode-sandbox`).
+   The environment is rebuilt with `forwardedEnv({ ...process.env, ...event.env })`, plus `HOME`, the proxy variables
+   and `OPENCODE_SANDBOX`, replaces `event.env`, and the command becomes `/usr/bin/env -i 'K=V' … <wrapped>`
+   (whether `event.env` holds only overrides or everything, the result is the same).
+5. Ask mode with a session: `proxyFor(runtime)` -> sets (in the new env) `HTTP(S)_PROXY`,
    lowercase forms, `npm_config_*proxy`, `ALL_PROXY=socks5h://…`, `NO_PROXY`
    (localhost when that setting is on). Linux also gets `spec.bridge`.
 6. `event.command = backend.wrap(spec)`, `env.OPENCODE_SANDBOX=<backend>`.
@@ -102,6 +112,23 @@ user commits and pushes himself (GPG signing), agents never commit.
 
 Callers: the proxy (per runtime, via `latest().decide`), and the `webfetch`
 permission hook (see below).
+
+### Your own commands (`oc-sandbox`)
+
+All of it is in `src/oc-sandbox-shell-exec/` (names and texts in its `config.ts`), plus a little server code in `index.ts`:
+
+1. `beat()` (every 20 s, and after toggle and settings changes) writes the heartbeat with an `external` entry per
+   enabled project: settings, the project's environment lists, the global `forwardEnv`, `credentialPaths`, `homeLinks`, and in ask mode the project's proxy (`shared.externalProxies`,
+   one per project, stable port across reloads; closed when the project leaves ask mode or is switched off). Linux: the
+   proxy also listens on `run/<hash("external\0"+dir)>/proxy.sock` with the forwarder, like a runtime's bridge.
+2. `oc-sandbox` (`cli.ts` through the shell function) reads fresh heartbeats (`readExternal`), picks the deepest project
+   around the cwd (`pickProject`), builds the same `Spec` as the shell hook (`invocation`) with a **clean env** (allowlist
+   in `config.ts` + `NAME=value` words; `HOME`, `PWD`, `OPENCODE_SANDBOX` and the proxy variables win), and spawns
+   `/bin/sh -c <backend.wrap(spec)>` with `exec <argv>`. No live OpenCode for the project = refuses (fail closed); inside
+   a sandbox = refuses.
+3. The proxy calls `latest().decideExternal(dir, target)`: the project's session used last (`projectSession`, shared
+   with `mcpOwner`) goes through `decide(..., quiet = true)`, so a timeout never interrupts the agent, and answers
+   and the popup are the session's. No session = lists only.
 
 ### webfetch
 
@@ -132,6 +159,26 @@ session. A new session probes again.
   `running` entries are dropped.
 - `release`: rejects the session's open asks, closes the proxy (TCP and unix
   socket), removes `run/<hash>` on Linux, emits `changed`.
+
+## Project-tracked settings and `.opencode-sandbox`
+
+- **Where settings live** is the `storage` setting (`local` | `project`), always stored in `projects/<hash>.json`
+  (the pointer must not come from the repository). The local file is a full copy of the settings and lists at all
+  times, so switching back to local needs no extra step. In project mode `saveProject` also writes
+  `.opencode-sandbox/sandbox.settings.json`; `loadProject` and `refreshShared` overlay it (keeping `enabled`, `storage`,
+  `lockConfig` from the local state). `project()` in `index.ts` calls `refreshShared` on every access: one `stat`, a
+  reload and a `changed` event when the mtime moved. A broken file keeps the last good settings (`sharedError`).
+- `setStorage` (state.ts): to project creates the file only when it doesn't exist (a teammate's is used as it is, and
+  not rewritten); back to local saves the current settings locally. `setSetting` with key `storage` calls it.
+- **Read-only:** `Spec.readOnlyDir` = `.opencode-sandbox`: a Seatbelt deny after the project allow (also stops creating
+  or renaming things in it), a bwrap `--ro-bind` when the folder exists (on Linux it can't be protected before that),
+  and the permission hook denies file tools there while the sandbox is on. All independent of the config lock. The
+  plugin writes it itself (it isn't sandboxed). `oc-sandbox` gets it too.
+- **Trap:** it is a separate folder from `.opencode` on purpose: that one is read-only for other reasons and is watched
+  by OpenCode (writes there can reload plugins). Check with `tail -f sandbox.log | rg mcp.transform` when changing
+  where the plugin writes in a project: every plugin reload logs it.
+- **Env lists** (`state.env`, `{ allow, deny }`, scope `env` in `listOf`) are saved like the host lists, in either place.
+  The TUI opens them with `e` on the "Forward ENV variables" row (the list of the active mode; nothing when off).
 
 ## Backends
 
@@ -195,7 +242,7 @@ order matters:
 | Log (ask, answer, timeout, runtime start/release, errors) | disk | `…/sandbox.log` (append only, not trimmed yet) |
 | Runtimes, asks, session map, running shell calls, tool calls in flight (`calls`), MCP proxies (`mcpProxies`, per project, stable port), failed/checked sessions, live copies | process memory | `globalThis.__opencodeSandboxMode` |
 | Per-MCP-server `HOME` | server and project | `…/mcp/<name>/<hash>/` (wiped with the project) |
-| Heartbeat of each OpenCode process | process | `…/live/<pid>.json`, refreshed every 20 s (`shared.heartbeat`), removed on exit; ignored when older than 90 s or the pid is dead |
+| Heartbeat of each OpenCode process | process | `…/live/<pid>.json` (pid, time, projects with the sandbox on, and the `external` entries `oc-sandbox` reads), refreshed every 20 s (`shared.heartbeat`), removed on exit; ignored when older than 90 s or the pid is dead |
 
 Never write inside the config dir or a project at runtime: OpenCode watches
 them and reloads plugins in a loop. Everything goes under `stateDir()`.

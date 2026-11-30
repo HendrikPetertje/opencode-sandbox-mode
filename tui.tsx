@@ -3,16 +3,18 @@
  * allow/block lists, and the "ask" popup for new network hosts.
  */
 import { Plugin, usePlugin } from "@opencode/plugin/tui";
-import { RGBA, TextAttributes } from "@opentui/core";
+import { RGBA, TextAttributes, createClipboard, createHostClipboard, createRendererClipboardAdapter } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/solid";
 import { createEffect, createRoot, createSignal, on as track } from "solid-js";
 import { spawn } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { COMMAND, guide, PREFIX, PREFIX_PLACEHOLDER } from "./src/oc-sandbox-shell-exec/config.ts";
 import { stateDir } from "./src/paths.ts";
 import type { ProjectSettings, SettingRow } from "./src/options.ts";
 import { isValid } from "./src/patterns.ts";
+import { isValidEnvPattern } from "./src/env.ts";
 import type { SandboxInfo } from "./src/sandboxes.ts";
 import { SandboxMode } from "./src/rpc.ts";
 
@@ -37,7 +39,9 @@ interface Payload {
   enabled: boolean;
   settings: ProjectSettings;
   rows: SettingRow[];
-  lists: { project: Lists; global: Lists; config: Lists };
+  lists: { project: Lists; global: Lists; config: Lists; env: Lists; envConfig: string[] };
+  /** The project's `.opencode-sandbox` folder (project-tracked settings and homeDir). */
+  tracked?: { dir: string; exists: boolean; error: string | null };
   keybind: string;
   failed: boolean;
   problem: string | null;
@@ -50,7 +54,7 @@ interface Payload {
   sandboxCount?: number;
 }
 
-type ListView = { scope: "project" | "global"; kind: "allow" | "deny" };
+type ListView = { scope: "project" | "global" | "env"; kind: "allow" | "deny" };
 
 const ICON = {
   cube: "\u{F01A7}",
@@ -93,13 +97,24 @@ const VALUE_COLOR: Record<string, unknown> = {
   open: COLOR.gold,
   ask: COLOR.iris,
   closed: COLOR.foam,
+  off: COLOR.muted,
+  allow: COLOR.foam,
+  deny: COLOR.gold,
+  local: COLOR.gold,
+  project: COLOR.iris,
 };
 
 const listKey = (row: SettingRow["key"]): ListView | undefined => {
   const match = /^list:(project|global):(allow|deny)$/.exec(row);
   return match ? { scope: match[1] as ListView["scope"], kind: match[2] as ListView["kind"] } : undefined;
 };
-const listTitle = (view: ListView) => `${view.scope === "project" ? "Project" : "Global"} ${view.kind === "allow" ? "allowlist" : "blocklist"}`;
+const listTitle = (view: ListView) =>
+  view.scope === "env"
+    ? `Environment ${view.kind === "allow" ? "whitelist" : "blacklist"}`
+    : `${view.scope === "project" ? "Project" : "Global"} ${view.kind === "allow" ? "allowlist" : "blocklist"}`;
+
+/** What the add prompt starts with. */
+const list0 = (view: ListView) => (view.scope === "env" ? "" : "^");
 
 /** The state folder as shown in settings, with the home folder as `~`. */
 function stateFolderLabel(): string {
@@ -116,14 +131,21 @@ function tuiLog(event: string, data: Record<string, unknown>): void {
   } catch {}
 }
 
-/** Opens the state folder in the OS file manager (Finder on macOS). */
+/** Opens a folder in the OS file manager (Finder on macOS). */
+function openFolder(dir: string): void {
+  try {
+    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+    spawn(opener, [dir], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
+  } catch {}
+}
+
+/** Opens the state folder in the OS file manager. */
 function openStateFolder(): void {
   const dir = stateDir();
   try {
     mkdirSync(dir, { recursive: true });
-    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
-    spawn(opener, [dir], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
   } catch {}
+  openFolder(dir);
 }
 
 export default Plugin.define({
@@ -187,7 +209,9 @@ export default Plugin.define({
     };
     const call = async (method: string, sessionID: string | undefined, input: Record<string, unknown>) => {
       try {
-        store_(sessionID, await rpc()[method]({ sessionID, directory: directory(), ...input }));
+        const reply = await rpc()[method]({ sessionID, directory: directory(), ...input });
+        store_(sessionID, reply);
+        if (typeof reply?.failed === "string") context.ui.toast.show({ variant: "error", title: "Sandbox", message: reply.failed });
       } catch (error) {
         console.error(`[sandbox-mode] ${method}`, error);
       }
@@ -306,6 +330,7 @@ export default Plugin.define({
       };
       const configEntries = () => {
         const v = view();
+        if (v?.scope === "env") return state()?.lists.envConfig ?? [];
         return v?.scope === "global" ? state()?.lists.config[v.kind] ?? [] : [];
       };
       const length = () => (inSandboxes() ? sbx()!.length : view() ? entries().length : state()?.rows.length ?? 0);
@@ -331,6 +356,7 @@ export default Plugin.define({
         const setting = state()?.rows[row()];
         if (!setting) return;
         if (setting.key === "openState") return step === 1 ? openStateFolder() : undefined;
+        if (setting.key === "copyCommand") return step === 1 ? void copyCommand() : undefined;
         if (setting.key === "removeFiles") return step === 1 ? void removeFiles() : undefined;
         if (setting.key === "sandboxes") {
           if (step !== 1) return;
@@ -358,6 +384,47 @@ export default Plugin.define({
         scroll?.scrollTo(Math.max(0, row() - 5));
       };
       const toggle = () => void call("toggle", props.sessionID, {});
+
+      /** `e` on the "Forward ENV variables" row: the list of the mode that is on. Nothing while it is off. */
+      const editEnvList = () => {
+        const setting = state()?.rows[row()];
+        const mode = state()?.settings.forwardEnvMode;
+        if (setting?.key !== "forwardEnvMode" || (mode !== "allow" && mode !== "deny")) return false;
+        openList({ scope: "env", kind: mode });
+      };
+
+      /** `o` on the "Settings location" row: the project's `.opencode-sandbox` folder in the file manager. */
+      const openTracked = () => {
+        const setting = state()?.rows[row()];
+        if (setting?.key !== "storage") return false;
+        const tracked = state()?.tracked;
+        if (!tracked?.exists) {
+          context.ui.toast.show({ variant: "info", title: "Sandbox", message: "There is no .opencode-sandbox folder yet: switch to project-tracked to make it." });
+          return;
+        }
+        openFolder(tracked.dir);
+      };
+
+      const copyCommand = async () => {
+        if (!state()?.enabled) {
+          context.ui.toast.show({ variant: "warning", title: "Sandbox", message: `Turn the sandbox on first: ${COMMAND} only works while it is on for this project.` });
+          return;
+        }
+        const clipboard = createClipboard({ host: createHostClipboard(), terminal: createRendererClipboardAdapter(context.renderer as any) });
+        try {
+          const result = await clipboard.writeText(PREFIX, { destination: "all-available", selection: "clipboard" });
+          const copied = result.host.status === "written" || result.terminal.status === "attempted";
+          context.ui.toast.show(
+            copied
+              ? { variant: "success", title: "Sandbox", message: `Copied: ${PREFIX.trim()}` }
+              : { variant: "warning", title: "Sandbox", message: "Couldn't reach the clipboard." },
+          );
+        } catch (error) {
+          context.ui.toast.show({ variant: "error", title: "Sandbox", message: `Couldn't copy: ${(error as Error)?.message ?? error}` });
+        } finally {
+          void clipboard.dispose();
+        }
+      };
 
       /** Wipes a sandbox from the list: any project, also ones whose folder is gone. The server refuses live ones. */
       const wipe = async () => {
@@ -446,20 +513,24 @@ export default Plugin.define({
       const promptPattern = async (title: string, value: string) => {
         const list = view()!;
         const index = entry();
+        const env = list.scope === "env";
         const result = await context.ui.dialog.prompt({
           title,
-          description: "A regex tested against host:port, for example ^registry\\.npmjs\\.org:443$ or \\.example\\.com:443$",
-          placeholder: "^www\\.example\\.com:443$",
+          description: env
+            ? "An environment variable name; * is allowed at the start or the end, for example AWS_* or *_TOKEN"
+            : "A regex tested against host:port, for example ^registry\\.npmjs\\.org:443$ or \\.example\\.com:443$",
+          placeholder: env ? "AWS_*" : "^www\\.example\\.com:443$",
           value,
         });
         const pattern = result?.trim();
-        if (pattern && !isValid(pattern)) {
-          context.ui.toast.show({ variant: "error", title: "Sandbox", message: `Not a valid regex: ${pattern}` });
+        const valid = (text: string) => (env ? isValidEnvPattern(text) : isValid(text));
+        if (pattern && !valid(pattern)) {
+          context.ui.toast.show({ variant: "error", title: "Sandbox", message: env ? `Not a valid variable name: ${pattern}` : `Not a valid regex: ${pattern}` });
         }
-        return { list, index, pattern: pattern && isValid(pattern) ? pattern : undefined };
+        return { list, index, pattern: pattern && valid(pattern) ? pattern : undefined };
       };
       const add = async () => {
-        const { list, pattern } = await promptPattern(`Add to ${listTitle(view()!).toLowerCase()}`, "^");
+        const { list, pattern } = await promptPattern(`Add to ${listTitle(view()!).toLowerCase()}`, list0(view()!));
         if (pattern) await call("listAdd", props.sessionID, { ...list, pattern });
         open(props.sessionID, list, pattern ? entries().length : 0);
       };
@@ -513,7 +584,8 @@ export default Plugin.define({
           { bind: "right", run: () => (view() || inSandboxes() ? false : change(1)) },
           { bind: "space", run: () => (view() || inSandboxes() ? false : change(1)) },
           { bind: "return", run: () => (view() ? void edit() : inSandboxes() ? false : change(1)) },
-          { bind: "e", run: () => (view() ? void edit() : false) },
+          { bind: "e", run: () => (view() ? void edit() : editEnvList()) },
+          { bind: "o", run: () => (view() || inSandboxes() ? false : openTracked()) },
           { bind: "r", run: () => (inSandboxes() ? void loadSandboxes() : false) },
           { bind: "a", run: () => (view() ? void add() : false) },
           { bind: "p", run: () => (view() ? promote() : false) },
@@ -536,6 +608,7 @@ export default Plugin.define({
       const on = () => state()?.enabled ?? false;
       const valueText = (setting: SettingRow) => {
         if (setting.key === "openState") return stateFolderLabel();
+        if (setting.key === "copyCommand") return PREFIX_PLACEHOLDER;
         if (setting.key === "removeFiles") return on() ? "disabled" : state()?.files?.exists ? "›" : "nothing to remove";
         if (setting.key === "sandboxes") {
           const count = state()?.sandboxCount ?? 0;
@@ -548,6 +621,11 @@ export default Plugin.define({
           return `${count} ${count === 1 ? "entry" : "entries"}${extra ? ` + ${extra} from config` : ""} ›`;
         }
         const value = state()?.settings[setting.key as keyof ProjectSettings];
+        if (setting.key === "forwardEnvMode") {
+          const names = state()?.lists.env[value === "deny" ? "deny" : "allow"].length ?? 0;
+          return value === "allow" ? `on: whitelist (${names})` : value === "deny" ? `on: blacklist (${names})` : "off";
+        }
+        if (setting.key === "storage") return value === "project" ? "project-tracked" : "local";
         if (setting.key === "networkOut" && value === "ask" && state() && !state()!.askSupported) {
           return "ask (needs python3 or node; acts as closed)";
         }
@@ -556,7 +634,7 @@ export default Plugin.define({
       };
       const valueColor = (setting: SettingRow) => {
         if (setting.key === "removeFiles") return !on() && state()?.files?.exists ? COLOR.love : COLOR.muted;
-        if (setting.key === "openState" || setting.key === "sandboxes" || listKey(setting.key)) return COLOR.iris;
+        if (setting.key === "openState" || setting.key === "sandboxes" || setting.key === "copyCommand" || listKey(setting.key)) return COLOR.iris;
         if (setting.key === "localhost" && linked()) return COLOR.muted;
         const value = state()?.settings[setting.key as keyof ProjectSettings];
         if (typeof value === "boolean") return value ? COLOR.foam : COLOR.muted;
@@ -568,6 +646,13 @@ export default Plugin.define({
       const description = () => {
         const setting = state()?.rows[row()];
         if (setting?.key === "removeFiles" && on()) return "This option is disabled while the sandbox is enabled";
+        if (setting?.key === "copyCommand") return guide();
+        if (setting?.key === "storage" && state()?.tracked?.error) {
+          return `${setting.description}\n\nThe settings file can't be used, so the last good settings stay in force: ${state()!.tracked!.error}`;
+        }
+        if (setting?.key === "forwardEnvMode" && state()?.settings.forwardEnvMode === "off") {
+          return `${setting.description}\n\nThere is nothing to edit while this is off.`;
+        }
         return setting?.description ?? "";
       };
       const Settings = () => (
@@ -584,7 +669,7 @@ export default Plugin.define({
               }}
             >
               <text
-                fg={(setting.key === "removeFiles" ? (on() ? COLOR.muted : COLOR.love) : listKey(setting.key) || setting.key === "openState" || setting.key === "sandboxes" ? COLOR.iris : ctx.theme.text.base) as any}
+                fg={(setting.key === "removeFiles" ? (on() ? COLOR.muted : COLOR.love) : listKey(setting.key) || setting.key === "openState" || setting.key === "sandboxes" || setting.key === "copyCommand" ? COLOR.iris : ctx.theme.text.base) as any}
                 width={labelWidth()}
               >
                 {setting.label}
@@ -681,7 +766,7 @@ export default Plugin.define({
         if (help()) {
           return view()
             ? "j/k move · gg/G top/bottom · e/enter edit · a add · dd remove · p promote to global (project lists) · h back · esc close"
-            : "j/k move · gg/G top/bottom · h/l change · space/enter change or open list · - power · esc close";
+            : "j/k move · gg/G top/bottom · h/l change · space/enter change or open list · e edit the ENV list · o open the project folder · - power · esc close";
         }
         return view() ? "j/k · e edit · a add · dd remove · h back · ? help" : "j/k · h/l change · enter open · - power · ? help";
       };

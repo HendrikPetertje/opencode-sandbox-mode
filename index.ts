@@ -2,22 +2,27 @@
  * Sandbox mode: runs the agent's shell commands in an OS sandbox (Seatbelt on
  * macOS, bubblewrap on Linux), opt-in per project. Each session gets its own
  * sandbox runtime (network proxy, one-off answers), released when its tab
- * closes or after a while without use. See README.md.
+ * closes or after a while without use. See README.md and docs/.
  */
 import { Plugin } from "@opencode/plugin";
-import { appendFileSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { backendFor, type Backend, type Spec } from "./src/backend.ts";
+import { backendFor, quote, type Backend, type Spec } from "./src/backend.ts";
 import { BRIDGE_SOCKET, findForwarder, prepareBridge } from "./src/bridge.ts";
+import { forwardedEnv, isValidEnvPattern } from "./src/env.ts";
+import { syncProjectHome } from "./src/home-sync.ts";
 import { matchesName, proxyEnv, sandboxServer } from "./src/mcp.ts";
 import { adjust, fillSettings, linkNetwork, resolveOptions, SETTING_ROWS, type Options, type SettingKey } from "./src/options.ts";
 import { expandHome, isInside, linkIntoHome, lockedPaths, projectHash, real, stateDir } from "./src/paths.ts";
 import { exact, isValid, judge } from "./src/patterns.ts";
+import { sandboxDirOf, SANDBOX_DIR, settingsFileOf } from "./src/project-tracked.ts";
 import { startProxy, type Proxy } from "./src/proxy.ts";
 import { SandboxMode } from "./src/rpc.ts";
-import { hasProjectFiles, homeDir, loadGlobal, loadProject, removeProjectFiles, removeProjectFilesByHash, saveGlobal, saveProject, type Lists, type ProjectState } from "./src/state.ts";
+import { hasProjectFiles, homeDir, loadGlobal, loadProject, refreshShared, removeProjectFiles, removeProjectFilesByHash, saveGlobal, saveProject, setStorage, type Lists, type ProjectState } from "./src/state.ts";
 import { countSandboxes, HEARTBEAT_MS, listSandboxes, removeLive, writeLive } from "./src/sandboxes.ts";
+import { ASK_LABEL } from "./src/oc-sandbox-shell-exec/config.ts";
+import type { ExternalProject } from "./src/oc-sandbox-shell-exec/index.ts";
 
 const LOOKUP_TIMEOUT_MS = 3_000;
 const LOOKUP_ATTEMPTS = 4;
@@ -63,6 +68,8 @@ interface Copy {
   decide: (sessionID: string, target: string, command?: string, quiet?: boolean) => Promise<boolean>;
   /** Network decision for the MCP servers of one project: like a shell command of the session that is calling them. */
   decideMcp: (directory: string, target: string) => Promise<boolean>;
+  /** Network decision for commands you start yourself with `oc-sandbox` in a project. */
+  decideExternal: (directory: string, target: string) => Promise<boolean>;
   /** Restarts this copy's MCP servers (each location has its own set). */
   reloadMcp: () => Promise<unknown>;
 }
@@ -83,6 +90,8 @@ interface Shared {
   running: Map<string, { sessionID: string; directory?: string; command?: string; at: number; matched: boolean }>;
   /** One proxy per project for its sandboxed MCP servers; it keeps its port across plugin reloads. */
   mcpProxies: Map<string, Promise<Proxy>>;
+  /** One proxy per project (in ask mode) for commands started with `oc-sandbox`; also keeps its port across reloads. */
+  externalProxies: Map<string, Promise<Proxy>>;
   /** Tool calls in flight (not shell): call ID -> root session and project. MCP traffic is attributed to these. */
   calls: Map<string, { sessionID: string; directory: string; at: number }>;
   checked: Set<string>;
@@ -138,6 +147,7 @@ export default Plugin.define({
     shared.running ??= new Map();
     shared.calls ??= new Map();
     shared.mcpProxies ??= new Map();
+    shared.externalProxies ??= new Map();
     shared.checked ??= new Set();
     shared.failed ??= new Set();
     shared.copies ??= [];
@@ -156,6 +166,17 @@ export default Plugin.define({
         shared.projects.set(directory, state);
       } else if (Object.keys(state.settings).length < Object.keys((shared.options ?? options).defaults).length) {
         state.settings = fillSettings(state.settings, (shared.options ?? options).defaults);
+      }
+      // A cached state from an older copy of the plugin has no environment lists.
+      state.env ??= { allow: [], deny: [] };
+      // Project-tracked mode: a pull or an edit by hand changed the shared file.
+      const seen = state.sharedMtime;
+      if (refreshShared(state)) {
+        if (shared.backend?.linkedNetwork) state.settings = linkNetwork(state.settings);
+        log("settings.reloaded", { directory, file: settingsFileOf(directory) });
+        emit("changed", {});
+      } else if (state.sharedMtime !== seen && state.sharedError) {
+        log("error", { where: "project settings file", error: state.sharedError });
       }
       return state;
     };
@@ -378,7 +399,14 @@ export default Plugin.define({
         rows: SETTING_ROWS,
         files: { home: homeDir(directory), exists: hasProjectFiles(directory) },
         sandboxCount: countSandboxes(),
-        lists: { project: state.lists, global: globalLists(), config: { allow: options.allow, deny: options.deny } },
+        lists: {
+          project: state.lists,
+          global: globalLists(),
+          config: { allow: options.allow, deny: options.deny },
+          env: state.env,
+          envConfig: options.forwardEnv,
+        },
+        tracked: { dir: sandboxDirOf(directory), exists: existsSync(sandboxDirOf(directory)), error: state.sharedError ?? null },
         keybind: options.keybind,
         failed: info ? shared.failed.has(info.rootID) : false,
         problem: shared.problem ?? null,
@@ -394,8 +422,9 @@ export default Plugin.define({
       const directory = input.sessionID ? await sessionDir(input.sessionID, input.directory) : input.directory ?? fallbackDir();
       const kind = input.kind === "deny" ? "deny" : "allow";
       const isGlobal = input.scope === "global";
+      const isEnv = input.scope === "env";
       const state = project(directory);
-      const lists = isGlobal ? globalLists() : state.lists;
+      const lists = isGlobal ? globalLists() : isEnv ? state.env : state.lists;
       const persist = () => {
         try {
           if (isGlobal) saveGlobal(globalLists());
@@ -405,15 +434,75 @@ export default Plugin.define({
         }
         emit("changed", {});
       };
-      return { list: lists[kind], kind, state, persist };
+      // Environment variable names and host regexes are checked differently.
+      const valid = (pattern: string) => (isEnv ? isValidEnvPattern(pattern) : isValid(pattern));
+      return { list: lists[kind], kind, state, persist, valid };
     };
     const projectOf = async (input: any) =>
       project(input?.sessionID ? await sessionDir(input.sessionID, input?.directory) : input?.directory ?? fallbackDir());
 
-    /** The projects this process has the sandbox on for, for the heartbeat other OpenCodes read (see src/sandboxes.ts). */
-    const beat = () => {
+    /** Linux: the folder with the proxy socket and forwarder for `oc-sandbox` commands in a project. */
+    const externalDir = (directory: string) => join(stateDir(), "run", projectHash(`external\u0000${directory}`));
+
+    /** Proxies outlive the copy that started them, so they decide through the newest live copy. */
+    const externalProxy = (directory: string): Promise<Proxy> => {
+      let proxy = shared.externalProxies.get(directory);
+      if (!proxy) {
+        let unixPath: string | undefined;
+        const forwarder = shared.backend?.linkedNetwork ? findForwarder() : undefined;
+        if (forwarder) {
+          const dir = externalDir(directory);
+          mkdirSync(dir, { recursive: true, mode: 0o700 });
+          prepareBridge(dir, forwarder);
+          unixPath = join(dir, BRIDGE_SOCKET);
+        }
+        proxy = startProxy(async (target) => (await latest()?.decideExternal(directory, target)) ?? false, unixPath);
+        shared.externalProxies.set(directory, proxy);
+        proxy.catch((error) => {
+          logError("starting the oc-sandbox proxy", error);
+          shared.externalProxies.delete(directory);
+        });
+      }
+      return proxy;
+    };
+
+    /**
+     * The heartbeat other OpenCodes and `oc-sandbox` read (see src/sandboxes.ts): the projects this process has the
+     * sandbox on for, with what a terminal outside OpenCode needs to run commands in them. Also starts and stops the
+     * per-project proxy for those commands.
+     */
+    const beat = async () => {
       try {
-        writeLive(process.pid, [...shared.projects.values()].filter((state) => state.settings.enabled).map((state) => state.directory));
+        const enabled = [...shared.projects.values()].filter((state) => state.settings.enabled);
+        const config = shared.options ?? options;
+        const external: ExternalProject[] = [];
+        const proxied = new Set<string>();
+        for (const state of enabled) {
+          let proxy: ExternalProject["proxy"];
+          if (state.settings.networkOut === "ask" && shared.backend?.supportsAsk) {
+            proxied.add(state.directory);
+            const started = await externalProxy(state.directory).catch(() => undefined);
+            if (started) proxy = { port: started.port, dir: shared.backend.linkedNetwork ? externalDir(state.directory) : undefined };
+          }
+          external.push({
+            directory: state.directory,
+            settings: state.settings,
+            env: state.env,
+            forwardEnv: config.forwardEnv,
+            credentialPaths: config.credentialPaths.map(expandHome),
+            homeLinks: config.homeLinks,
+            proxy,
+          });
+        }
+        for (const [directory, proxy] of [...shared.externalProxies]) {
+          if (proxied.has(directory)) continue;
+          shared.externalProxies.delete(directory);
+          void proxy
+            .then((started) => started.close())
+            .catch(() => {})
+            .then(() => rmSync(externalDir(directory), { recursive: true, force: true }));
+        }
+        writeLive(process.pid, enabled.map((state) => state.directory), Date.now(), external);
       } catch (error) {
         logError("writing the heartbeat", error);
       }
@@ -428,7 +517,7 @@ export default Plugin.define({
         state.settings = { ...state.settings, enabled: !state.settings.enabled, lockConfig: true };
         save(state);
         emit("changed", {});
-        beat();
+        await beat();
         await reloadMcp();
         return statePayload(input ?? {});
       },
@@ -436,8 +525,24 @@ export default Plugin.define({
         const state = await projectOf(input);
         const key = input?.key as SettingKey;
         if (key in state.settings && key !== ("enabled" as string)) {
+          if (key === "storage") {
+            const target = state.settings.storage === "project" ? "local" : "project";
+            try {
+              const { created } = setStorage(state, target);
+              log("storage.switched", { directory: state.directory, to: target, created });
+            } catch (error) {
+              logError("switching where the settings are stored", error);
+              state.settings = { ...state.settings, storage: state.settings.storage === "project" ? "local" : "project" };
+              emit("changed", {});
+              return { ...(await statePayload(input ?? {})), failed: `Couldn't switch: ${(error as Error)?.message ?? error}` };
+            }
+            emit("changed", {});
+            await beat();
+            return statePayload(input ?? {});
+          }
           state.settings = adjust(state.settings, key, input?.step === -1 ? -1 : 1, shared.backend?.linkedNetwork ?? false);
           save(state);
+          await beat();
           // MCP servers get their command (and the project folder as writable) when they start.
           if (key === "mcpProjectWrite") await reloadMcp();
         }
@@ -446,8 +551,8 @@ export default Plugin.define({
       },
       listAdd: async (input: any) => {
         const pattern = String(input?.pattern ?? "").trim();
-        const { list, persist } = await listOf(input ?? {});
-        if (isValid(pattern) && !list.includes(pattern)) {
+        const { list, persist, valid } = await listOf(input ?? {});
+        if (valid(pattern) && !list.includes(pattern)) {
           list.push(pattern);
           persist();
         }
@@ -455,9 +560,9 @@ export default Plugin.define({
       },
       listEdit: async (input: any) => {
         const pattern = String(input?.pattern ?? "").trim();
-        const { list, persist } = await listOf(input ?? {});
+        const { list, persist, valid } = await listOf(input ?? {});
         const index = Number(input?.index);
-        if (isValid(pattern) && index >= 0 && index < list.length) {
+        if (valid(pattern) && index >= 0 && index < list.length) {
           list[index] = pattern;
           persist();
         }
@@ -529,7 +634,7 @@ export default Plugin.define({
         return { ...(await statePayload(input ?? {})), removed: true };
       },
       sandboxes: async (input: any) => {
-        beat();
+        await beat();
         const directory = input?.sessionID ? await sessionDir(input.sessionID, input?.directory) : input?.directory ?? fallbackDir();
         return json({ sandboxes: sandboxList(input, directory) });
       },
@@ -538,7 +643,7 @@ export default Plugin.define({
         const directory = input?.sessionID ? await sessionDir(input.sessionID, input?.directory) : input?.directory ?? fallbackDir();
         const fail = (reason: string) => json({ removed: false, reason, sandboxes: sandboxList(input, directory) });
         if (!/^[0-9a-f]{16}$/.test(hash)) return fail("That is not a sandbox.");
-        beat();
+        await beat();
         const info = sandboxList(input, directory).find((entry) => entry.hash === hash);
         if (!info) return fail("That sandbox no longer exists.");
         if (info.live) {
@@ -570,14 +675,20 @@ export default Plugin.define({
      * is in flight (the latest one). With no call in flight (a server starting up) it is the project's session used last;
      * that one is only asked, the agent isn't stopped when you don't answer. With no session at all, only the lists decide.
      */
+    /** The session of a project that was used last: the one that gets asked for traffic nobody's call is behind. */
+    const projectSession = (directory: string): string | undefined => {
+      const inside = (dir: string | undefined) => !!dir && (isInside(dir, directory) || isInside(directory, dir));
+      const used = [...shared.runtimes.values()].filter((entry) => inside(entry.directory)).sort((a, b) => b.lastUsed - a.lastUsed)[0];
+      if (used) return used.sessionID;
+      return [...shared.sessions.values()].reverse().find((info) => inside(info.directory))?.rootID;
+    };
+
     const mcpOwner = (directory: string): { sessionID: string; quiet: boolean } | undefined => {
       const inside = (dir: string | undefined) => !!dir && (isInside(dir, directory) || isInside(directory, dir));
       const call = [...shared.calls.values()].filter((entry) => inside(entry.directory)).sort((a, b) => b.at - a.at)[0];
       if (call) return { sessionID: call.sessionID, quiet: false };
-      const used = [...shared.runtimes.values()].filter((entry) => inside(entry.directory)).sort((a, b) => b.lastUsed - a.lastUsed)[0];
-      if (used) return { sessionID: used.sessionID, quiet: true };
-      const known = [...shared.sessions.values()].reverse().find((info) => inside(info.directory));
-      return known ? { sessionID: known.rootID, quiet: true } : undefined;
+      const sessionID = projectSession(directory);
+      return sessionID ? { sessionID, quiet: true } : undefined;
     };
 
     const decideMcp = async (directory: string, target: string): Promise<boolean> => {
@@ -593,12 +704,29 @@ export default Plugin.define({
       return allowed;
     };
 
+    /**
+     * Commands you start yourself with `oc-sandbox` have no session either: the popup goes to the project's session
+     * used last, and it is never the agent that is stopped when you don't answer. With no session at all, only the lists decide.
+     */
+    const decideExternal = async (directory: string, target: string): Promise<boolean> => {
+      const sessionID = projectSession(directory);
+      if (!sessionID) {
+        const allowed = project(directory).settings.networkOut === "open" || judge(target, allLists(directory)) === "allow";
+        log("external.network", { target, directory, allowed, reason: "no session to ask" });
+        return allowed;
+      }
+      const allowed = await decide(sessionID, target, ASK_LABEL, true);
+      log("external.network", { target, directory, allowed, sessionID });
+      return allowed;
+    };
+
     const copy: Copy = {
       emit: (event, payload) =>
         void registration.events.emit(event as any, json(payload) as any).catch((error: unknown) => logError(`emit ${event}`, error)),
       interrupt: (sessionID) => ctx.session.interrupt({ sessionID } as any),
       decide,
       decideMcp,
+      decideExternal,
       reloadMcp: () => ctx.mcp.reload(),
     };
     shared.copies.push(copy);
@@ -618,7 +746,7 @@ export default Plugin.define({
 
     // Other OpenCodes (and this list in the settings) tell live sandboxes from stale ones by this heartbeat.
     if (shared.heartbeat) clearInterval(shared.heartbeat);
-    shared.heartbeat = setInterval(beat, HEARTBEAT_MS);
+    shared.heartbeat = setInterval(() => void beat(), HEARTBEAT_MS);
     (shared.heartbeat as any).unref?.();
     if (!shared.exitHook) {
       shared.exitHook = true;
@@ -628,7 +756,7 @@ export default Plugin.define({
         } catch {}
       });
     }
-    beat();
+    void beat();
 
     // ---------------------------------------------------------------- hooks
 
@@ -675,8 +803,20 @@ export default Plugin.define({
         if (home) {
           mkdirSync(home, { recursive: true });
           linkIntoHome(home, config.homeLinks, config.credentialPaths.map(expandHome));
-          event.env.HOME = home;
+          if (settings.storage === "project") {
+            try {
+              syncProjectHome(owner.directory, home);
+            } catch (error) {
+              logError("copying homeDir into the sandbox home", error);
+            }
+          }
         }
+        // The command only gets the environment the settings allow: it is rebuilt from scratch and handed over with `env -i`.
+        const env = forwardedEnv(
+          { ...process.env, ...event.env },
+          { mode: settings.forwardEnvMode, allow: state.env.allow, deny: state.env.deny, always: config.forwardEnv },
+        );
+        env.HOME = home ?? event.env.HOME ?? process.env.HOME ?? homedir();
         const spec: Spec = {
           project: owner.directory,
           cwd: event.cwd,
@@ -686,6 +826,7 @@ export default Plugin.define({
           home,
           credentialPaths: config.credentialPaths.map(expandHome),
           lockedPaths: locked(owner.directory),
+          readOnlyDir: sandboxDirOf(owner.directory),
         };
         // Without a session (your own commands) there's nobody to ask: ask mode acts as closed.
         if (settings.networkOut === "ask" && shared.backend.supportsAsk && owner.sessionID) {
@@ -695,10 +836,13 @@ export default Plugin.define({
           // Linux: the sandbox's own 127.0.0.1:<port> is served by the forwarder, which talks to the proxy's socket.
           const forwarder = shared.backend.linkedNetwork ? findForwarder() : undefined;
           if (forwarder) spec.bridge = { dir: bridgeDir(entry), port: proxy.port, forwarder };
-          Object.assign(event.env, proxyEnv(proxy.port, settings.localhost));
+          Object.assign(env, proxyEnv(proxy.port, settings.localhost));
         }
-        event.env.OPENCODE_SANDBOX = shared.backend.name;
-        event.command = shared.backend.wrap(spec);
+        env.OPENCODE_SANDBOX = shared.backend.name;
+        for (const name of Object.keys(event.env)) delete event.env[name];
+        Object.assign(event.env, env);
+        const assignments = Object.entries(env).map(([name, value]) => quote(`${name}=${value}`));
+        event.command = `/usr/bin/env -i ${assignments.join(" ")} ${shared.backend.wrap(spec)}`;
       } catch (error) {
         // Fail closed: a command we meant to sandbox but couldn't wrap doesn't run.
         logError("create.before", error);
@@ -712,16 +856,22 @@ export default Plugin.define({
       try {
         const { directory } = await sessionInfo(event.sessionID);
         const paths = directory ? locked(directory) : [];
-        if (!directory || paths.length === 0) return;
+        // The project's .opencode-sandbox folder is read-only whenever the sandbox is on, whatever the config lock says.
+        const trackedDir = directory && project(directory).settings.enabled ? real(sandboxDirOf(directory)) : undefined;
+        if (!directory || (paths.length === 0 && !trackedDir)) return;
         const candidates = [...(event.resources ?? []), ...Object.values(event.metadata ?? {}).filter((value) => typeof value === "string")];
+        let tracked = false;
         const hit = candidates.find((candidate: string) => {
           if (typeof candidate !== "string" || candidate === "*") return false;
           const path = real(candidate.startsWith("~") ? expandHome(candidate) : resolve(directory, candidate));
+          if (trackedDir && isInside(path, trackedDir)) return (tracked = true);
           return paths.some((locked) => isInside(path, locked));
         });
         if (!hit) return;
         event.effect = "deny";
-        event.message = `sandbox-mode: ${hit} is part of the OpenCode config, which the sandbox keeps read-only (turn off "Lock opencode config edits" in the sandbox settings to allow it)`;
+        event.message = tracked
+          ? `sandbox-mode: ${hit} is in ${SANDBOX_DIR}, which is read-only while the sandbox is on (turn the sandbox off to change it)`
+          : `sandbox-mode: ${hit} is part of the OpenCode config, which the sandbox keeps read-only (turn off "Lock opencode config edits" in the sandbox settings to allow it)`;
         log("lock.deny", { sessionID: event.sessionID, action: event.action, path: hit });
       } catch (error) {
         logError("config lock check", error);

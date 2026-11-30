@@ -1,11 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { ENV_MODES, isValidEnvPattern, type EnvMode } from "./env.ts";
 import { configDir, expandHome } from "./paths.ts";
 
 export const NETWORK_OUT = ["open", "ask", "closed"] as const;
 export const NETWORK_IN = ["open", "closed"] as const;
+/** Where a project's settings and lists live: in the plugin's state folder, or in the project (`.opencode-sandbox/`). */
+export const STORAGE = ["local", "project"] as const;
 export type NetworkOut = (typeof NETWORK_OUT)[number];
 export type NetworkIn = (typeof NETWORK_IN)[number];
+export type Storage = (typeof STORAGE)[number];
 
 /** What a project can change in the modal. New projects start from the plugin options. */
 export interface ProjectSettings {
@@ -17,10 +21,14 @@ export interface ProjectSettings {
   syntheticHome: boolean;
   protectHooks: boolean;
   blockCredentials: boolean;
+  /** Which of your environment variables the sandboxed commands get: off (a baseline), a whitelist or a blacklist. */
+  forwardEnvMode: EnvMode;
   /** Keeps the OpenCode config read-only. Never stored: it is on again every time the sandbox is turned on. */
   lockConfig: boolean;
   /** Sandboxed MCP servers of the project may write to the project folder (reading is always allowed). */
   mcpProjectWrite: boolean;
+  /** Always kept in the plugin's state folder: it says where the rest of the settings are read from. */
+  storage: Storage;
 }
 
 export interface Options {
@@ -31,6 +39,8 @@ export interface Options {
   credentialPaths: string[];
   /** Paths in your real home that are symlinked into the sandbox home (same relative path), e.g. `~/.config/containers`. */
   homeLinks: string[];
+  /** Environment variable names (`*` at the start or end matches) passed on to every sandboxed command, in every project. */
+  forwardEnv: string[];
   /** Local MCP servers (`*` matches anything in the name) that only start inside the sandbox, with extra arguments for the sandboxed command. */
   sandboxMcp: { name: string; args: string[] }[];
   allow: string[];
@@ -127,14 +137,17 @@ export function parseOptions(raw: Record<string, unknown> | undefined): Options 
       syntheticHome: bool(options.syntheticHome, true),
       protectHooks: bool(options.protectHooks, true),
       blockCredentials: bool(options.blockCredentials, true),
+      forwardEnvMode: pick(options.forwardEnvMode, ENV_MODES, "off"),
       lockConfig: true,
       mcpProjectWrite: bool(options.mcpProjectWrite, false),
+      storage: "local",
     },
     keybind: typeof options.keybind === "string" && options.keybind.trim() ? options.keybind.trim() : "<leader>o",
     askTimeoutSeconds: seconds(options.askTimeoutSeconds, 20),
     failDelaySeconds: seconds(options.failDelaySeconds, 4),
     credentialPaths: strings(options.credentialPaths) ?? DEFAULT_CREDENTIALS,
     homeLinks: strings(options.homeLinks) ?? [],
+    forwardEnv: (strings(options.forwardEnv) ?? []).filter(isValidEnvPattern),
     sandboxMcp: mcpEntries(options.sandboxMcp),
     allow: strings(options.allow) ?? [],
     deny: strings(options.deny) ?? [],
@@ -150,7 +163,16 @@ export const fillSettings = (settings: Partial<ProjectSettings>, defaults: Proje
 export type SettingKey = Exclude<keyof ProjectSettings, "enabled">;
 
 export interface SettingRow {
-  key: SettingKey | "list:project:allow" | "list:project:deny" | "list:global:allow" | "list:global:deny" | "openState" | "removeFiles" | "sandboxes";
+  key:
+    | SettingKey
+    | "list:project:allow"
+    | "list:project:deny"
+    | "list:global:allow"
+    | "list:global:deny"
+    | "copyCommand"
+    | "openState"
+    | "removeFiles"
+    | "sandboxes";
   label: string;
   description: string;
 }
@@ -164,6 +186,12 @@ export const SETTING_ROWS: SettingRow[] = [
   { key: "protectHooks", label: "Protect hooks", description: ".git/hooks, .git/config, .opencode and .envrc are read-only" },
   { key: "blockCredentials", label: "Block credentials", description: "credentialPaths (from opencode.jsonc) can't be read or written" },
   {
+    key: "forwardEnvMode",
+    label: "Forward ENV variables",
+    description:
+      "Which of your environment variables the sandboxed commands get. off: only a baseline (PATH, TERM, LANG…) and the global forwardEnv option · whitelist: those plus the names on the list · blacklist: everything except the names on the list. Press e to edit the list of the current mode. Wildcards: AWS_* or *_TOKEN",
+  },
+  {
     key: "lockConfig",
     label: "Lock opencode config edits",
     description:
@@ -175,10 +203,21 @@ export const SETTING_ROWS: SettingRow[] = [
     description:
       "Sandboxed MCP servers (sandboxMcp) of this project may write to the project folder and start in it. They can always read it. Git hooks, git config and the OpenCode config stay read-only. Servers restart when you change this.",
   },
+  {
+    key: "storage",
+    label: "Settings location",
+    description:
+      "local: settings and lists live in this plugin's state folder · project-tracked: they live in .opencode-sandbox/sandbox.settings.json in the project, so a team can share them in source control (files in .opencode-sandbox/homeDir are copied into the sandbox home). The folder is read-only for the agent while the sandbox is on. Press o to open it. Someone who pulls changes to that file changes the sandbox of everyone who has it on.",
+  },
   { key: "list:project:allow", label: "Project allowlist", description: "Regexes on host:port this project may connect to" },
   { key: "list:project:deny", label: "Project blocklist", description: "Regexes on host:port this project may never connect to" },
   { key: "list:global:allow", label: "Global allowlist", description: "Allowed in every project" },
   { key: "list:global:deny", label: "Global blocklist", description: "Blocked in every project" },
+  {
+    key: "copyCommand",
+    label: "Run your own commands",
+    description: "Enter copies the command prefix. Runs a command of yours in this project's sandbox, from any terminal.",
+  },
   { key: "openState", label: "Open state folder", description: "Settings, lists, sandbox homes and sandbox.log; opens in your file manager" },
   {
     key: "removeFiles",
@@ -201,10 +240,11 @@ export const SETTING_ROWS: SettingRow[] = [
 export function adjust(settings: ProjectSettings, key: SettingKey, step: -1 | 1, linked = false): ProjectSettings {
   const value = settings[key];
   if (typeof value === "boolean") return { ...settings, [key]: !value };
-  const values: readonly string[] = key === "networkOut" ? NETWORK_OUT : NETWORK_IN;
+  const values: readonly string[] =
+    key === "networkOut" ? NETWORK_OUT : key === "networkIn" ? NETWORK_IN : key === "forwardEnvMode" ? ENV_MODES : STORAGE;
   const index = values.indexOf(value);
   const next = { ...settings, [key]: values[(index + step + values.length) % values.length] };
-  if (!linked) return next;
+  if (!linked || (key !== "networkOut" && key !== "networkIn")) return next;
   if (key === "networkOut") return linkNetwork(next);
   return { ...next, networkOut: next.networkIn === "open" ? "open" : settings.networkOut === "open" ? "ask" : settings.networkOut };
 }

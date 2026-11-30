@@ -1,7 +1,9 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Options, ProjectSettings } from "./options.ts";
+import { isValidEnvPattern } from "./env.ts";
+import type { Options, ProjectSettings, Storage } from "./options.ts";
 import { projectHash, stateDir } from "./paths.ts";
+import { readShared, sharedMtime, writeShared, type SharedFile } from "./project-tracked.ts";
 
 export interface Lists {
   allow: string[];
@@ -11,7 +13,14 @@ export interface Lists {
 export interface ProjectState {
   directory: string;
   settings: ProjectSettings;
+  /** Allow and block lists of hosts (regexes on host:port). */
   lists: Lists;
+  /** Whitelist and blacklist of environment variable names; the "forward ENV variables" mode picks one. */
+  env: Lists;
+  /** Project-tracked mode: the modification time of the shared file as last read or written by this process. */
+  sharedMtime?: number;
+  /** Project-tracked mode: why the shared file couldn't be used (the last good settings stay in force). */
+  sharedError?: string;
 }
 
 function readJson(path: string): any {
@@ -35,6 +44,8 @@ export const projectFile = (directory: string) => projectFileOf(projectHash(dire
 export const globalFile = () => join(stateDir(), "global.json");
 export const projectFileOf = (hash: string) => join(stateDir(), "projects", `${hash}.json`);
 export const homeDirOf = (hash: string) => join(stateDir(), "homes", hash);
+/** What was last copied from `.opencode-sandbox/homeDir` into a project's sandbox home (see home-sync.ts). Not inside the home. */
+export const syncManifestOf = (hash: string) => join(stateDir(), "homes", `${hash}.sync.json`);
 /** The sandbox HOME of a project. */
 export const homeDir = (directory: string) => homeDirOf(projectHash(directory));
 
@@ -66,28 +77,93 @@ export function removeProjectFiles(directory: string): void {
 /** Same, for a project known only by its hash (its folder may be gone). */
 export function removeProjectFilesByHash(hash: string): void {
   rmSync(homeDirOf(hash), { recursive: true, force: true });
+  rmSync(syncManifestOf(hash), { force: true });
   for (const path of mcpDirsOf(hash)) rmSync(path, { recursive: true, force: true });
   rmSync(projectFileOf(hash), { force: true });
 }
 
 /**
  * Project files are created from the plugin options the first time a project
- * is seen; after that only the UI changes them.
+ * is seen; after that only the UI changes them. In project-tracked mode the
+ * settings and lists come from the shared file in the project.
  */
 export function loadProject(directory: string, options: Options): ProjectState {
   const stored = readJson(projectFile(directory));
-  return {
+  const state: ProjectState = {
     directory,
     settings: { ...options.defaults, ...(stored?.settings ?? {}), lockConfig: true },
     lists: { allow: stringList(stored?.lists?.allow), deny: stringList(stored?.lists?.deny) },
+    env: envLists(stored?.env),
   };
+  if (state.settings.storage === "project") refreshShared(state, true);
+  return state;
+}
+
+const envLists = (raw: any): Lists => ({
+  allow: stringList(raw?.allow).filter(isValidEnvPattern),
+  deny: stringList(raw?.deny).filter(isValidEnvPattern),
+});
+
+/** Takes the shared file's settings and lists over, keeping what is local (on/off, location, config lock). */
+function overlay(state: ProjectState, shared: SharedFile): void {
+  const { enabled, storage, lockConfig } = state.settings;
+  state.settings = { ...state.settings, ...shared.settings, enabled, storage, lockConfig };
+  state.lists = shared.lists;
+  state.env = shared.env;
+}
+
+/**
+ * Project-tracked mode: reads the shared file again when it changed on disk (a pull, an edit by hand).
+ * Returns whether the state changed. A broken file keeps the last good settings and sets `sharedError`.
+ */
+export function refreshShared(state: ProjectState, force = false): boolean {
+  if (state.settings.storage !== "project") return false;
+  const mtime = sharedMtime(state.directory);
+  if (!force && mtime === state.sharedMtime) return false;
+  state.sharedMtime = mtime;
+  const { value, error } = readShared(state.directory);
+  state.sharedError = error;
+  if (!value) return false;
+  overlay(state, value);
+  return true;
 }
 
 /** `lockConfig` is left out on purpose: it has to be switched off by hand after every start and every sandbox on. */
-export const saveProject = (state: ProjectState) => {
+export const saveLocal = (state: ProjectState) => {
   const { lockConfig: _lock, ...settings } = state.settings;
-  writeJson(projectFile(state.directory), { ...state, settings });
+  const { sharedMtime: _mtime, sharedError: _error, ...rest } = state;
+  writeJson(projectFile(state.directory), { ...rest, settings });
 };
+
+/** Local file always (a copy when the project holds the settings), and the shared file in project-tracked mode. */
+export const saveProject = (state: ProjectState) => {
+  saveLocal(state);
+  if (state.settings.storage === "project") {
+    writeShared(state.directory, state);
+    state.sharedMtime = sharedMtime(state.directory);
+  }
+};
+
+/**
+ * Moves the settings between the state folder and the project. To the project: the shared file is made from the
+ * current settings when it doesn't exist yet; an existing one (a teammate's) is used as it is. Back to local: the
+ * current settings stay as they are.
+ */
+export function setStorage(state: ProjectState, storage: Storage): { created: boolean } {
+  state.settings = { ...state.settings, storage };
+  if (storage === "local") {
+    saveLocal(state);
+    return { created: false };
+  }
+  const exists = sharedMtime(state.directory) !== undefined;
+  if (exists) {
+    refreshShared(state, true);
+    saveLocal(state);
+  } else {
+    saveProject(state);
+  }
+  return { created: !exists };
+}
 
 export function loadGlobal(): Lists {
   const stored = readJson(globalFile());

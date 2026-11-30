@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Backend, Spec } from "./backend.ts";
 import type { ProjectSettings } from "./options.ts";
 import { linkIntoHome, lockedPaths, projectHash, stateDir } from "./paths.ts";
+import { sandboxDirOf } from "./project-tracked.ts";
 
 /**
  * MCP servers have no session to ask. They write only to their own folder and temp (and to the project when its
@@ -20,7 +21,10 @@ const mcpSettings = (proxied: boolean, projectWrite: boolean): ProjectSettings =
   // With write access to the project, its git hooks, git config and OpenCode config stay read-only, as for shell commands.
   protectHooks: projectWrite,
   blockCredentials: true,
+  forwardEnvMode: "off",
   lockConfig: true,
+  mcpProjectWrite: projectWrite,
+  storage: "local",
 });
 
 /** What makes proxy-aware tools use the plugin's proxy. Also used for shell commands. */
@@ -90,6 +94,7 @@ export function sandboxServer(name: string, server: McpServer, context: McpConte
     home: dir,
     credentialPaths: context.credentialPaths,
     lockedPaths: lockedPaths(projectWrite ? context.project : dir, context.homeLinks),
+    readOnlyDir: projectWrite ? sandboxDirOf(context.project) : undefined,
   };
   return {
     ok: true,

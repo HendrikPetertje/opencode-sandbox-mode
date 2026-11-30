@@ -5,6 +5,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ExternalProject } from "./oc-sandbox-shell-exec/index.ts";
 import { stateDir } from "./paths.ts";
 import { homeDirOf, mcpDirsOf, projectFileOf } from "./state.ts";
 
@@ -45,24 +46,24 @@ const alive = (pid: number): boolean => {
   }
 };
 
-export function writeLive(pid: number, directories: string[], now = Date.now()): void {
+export function writeLive(pid: number, directories: string[], now = Date.now(), external: ExternalProject[] = []): void {
   mkdirSync(liveDir(), { recursive: true });
   const tmp = `${liveFile(pid)}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ pid, at: now, directories }));
+  writeFileSync(tmp, JSON.stringify({ pid, at: now, directories, external }));
   renameSync(tmp, liveFile(pid));
 }
 
 export const removeLive = (pid: number): void => rmSync(liveFile(pid), { force: true });
 
-/** directory -> pids of running OpenCodes that have its sandbox on. Dead or stale heartbeats are deleted. */
-export function readLive(now = Date.now()): Map<string, number[]> {
-  const live = new Map<string, number[]>();
+/** The heartbeats of running OpenCodes that are fresh. Dead or stale ones are deleted. */
+export function freshHeartbeats(now: number): any[] {
   let names: string[] = [];
   try {
     names = readdirSync(liveDir());
   } catch {
-    return live;
+    return [];
   }
+  const fresh: any[] = [];
   for (const name of names) {
     const path = join(liveDir(), name);
     try {
@@ -71,11 +72,20 @@ export function readLive(now = Date.now()): Map<string, number[]> {
         rmSync(path, { force: true });
         continue;
       }
-      for (const directory of Array.isArray(data.directories) ? data.directories : []) {
-        if (typeof directory === "string") live.set(directory, [...(live.get(directory) ?? []), data.pid]);
-      }
+      fresh.push(data);
     } catch {
       rmSync(path, { force: true });
+    }
+  }
+  return fresh;
+}
+
+/** directory -> pids of running OpenCodes that have its sandbox on. Dead or stale heartbeats are deleted. */
+export function readLive(now = Date.now()): Map<string, number[]> {
+  const live = new Map<string, number[]>();
+  for (const data of freshHeartbeats(now)) {
+    for (const directory of Array.isArray(data.directories) ? data.directories : []) {
+      if (typeof directory === "string") live.set(directory, [...(live.get(directory) ?? []), data.pid]);
     }
   }
   return live;
