@@ -5,12 +5,13 @@
  * closes or after a while without use. See README.md and docs/.
  */
 import { Plugin } from "@opencode/plugin";
-import { appendFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { backendFor, quote, type Backend, type Spec } from "./src/backend.ts";
 import { BRIDGE_SOCKET, findForwarder, prepareBridge } from "./src/bridge.ts";
 import { loadConfigSkill, SKILL_ID } from "./src/config-skill.ts";
+import { appendLog } from "./src/logs.ts";
 import { emptyPathLists, filterPath, forwardedEnv, isValidEnvPattern, isValidPathEntry, mergePathRules, PATH_KINDS, type PathKind } from "./src/env.ts";
 import { syncProjectHome } from "./src/home-sync.ts";
 import { matchesName, proxyEnv, sandboxServer } from "./src/mcp.ts";
@@ -128,11 +129,11 @@ const logError = (where: string, error?: unknown) => {
     error instanceof Error ? error.message || error.name : typeof error === "object" && error ? JSON.stringify(error) : String(error ?? "");
   log("error", { where, error: detail || "(no message)" });
 };
-/** Network decisions and errors, for troubleshooting: ~/.local/state/opencode-sandbox-mode/sandbox.log. */
+/** Network decisions and errors, for troubleshooting: ~/.local/state/opencode-sandbox-mode/sandbox.log (rotated daily, see logs.ts). */
 function log(event: string, data: Record<string, unknown>): void {
   try {
-    mkdirSync(stateDir(), { recursive: true });
-    appendFileSync(join(stateDir(), "sandbox.log"), `${JSON.stringify({ time: new Date().toISOString(), event, ...data })}\n`);
+    const retentionDays = ((globalThis as any).__opencodeSandboxMode as Shared | undefined)?.options?.logRetentionDays;
+    appendLog("sandbox", `${JSON.stringify({ time: new Date().toISOString(), event, ...data })}\n`, { retentionDays });
   } catch {}
 }
 
@@ -414,6 +415,7 @@ export default Plugin.define({
         },
         tracked: { dir: sandboxDirOf(directory), exists: existsSync(sandboxDirOf(directory)), error: state.sharedError ?? null },
         keybind: options.keybind,
+        logRetentionDays: options.logRetentionDays,
         failed: info ? shared.failed.has(info.rootID) : false,
         problem: shared.problem ?? null,
         backend: shared.backend?.name ?? null,
@@ -426,13 +428,13 @@ export default Plugin.define({
     type ListInput = { sessionID?: string; directory?: string; scope?: string; kind?: string; index?: number; pattern?: string };
     const listOf = async (input: ListInput) => {
       const directory = input.sessionID ? await sessionDir(input.sessionID, input.directory) : input.directory ?? fallbackDir();
-      const kind = input.kind === "deny" ? "deny" : "allow";
+      const kind = (input.kind === "deny" ? "deny" : "allow") as "allow" | "deny";
       const isGlobal = input.scope === "global";
       const isEnv = input.scope === "env";
       const isPath = input.scope === "path";
       const pathKind: PathKind = PATH_KINDS.includes(input.kind as PathKind) ? (input.kind as PathKind) : "prepend";
       const state = project(directory);
-      const lists: Record<string, string[]> = isGlobal ? globalLists() : isEnv ? state.env : isPath ? state.path : state.lists;
+      const lists = (isGlobal ? globalLists() : isEnv ? state.env : isPath ? state.path : state.lists) as unknown as Record<string, string[]>;
       const persist = () => {
         try {
           if (isGlobal) saveGlobal(globalLists());
@@ -844,14 +846,17 @@ export default Plugin.define({
           lockedPaths: locked(owner.directory),
           readOnlyDir: sandboxDirOf(owner.directory),
         };
-        // Without a session (your own commands) there's nobody to ask: ask mode acts as closed.
-        if (settings.networkOut === "ask" && shared.backend.supportsAsk && owner.sessionID) {
-          const entry = runtime(owner.sessionID, owner.directory);
-          const proxy = await proxyFor(entry);
+        // Ask mode. A command of the agent goes through its session's proxy. Your own commands (`!` in OpenCode) have no
+        // session: they use the project's proxy, like `oc-sandbox`, and the popup goes to the session used last.
+        if (settings.networkOut === "ask" && shared.backend.supportsAsk) {
+          const proxy = owner.sessionID ? await proxyFor(runtime(owner.sessionID, owner.directory)) : await externalProxy(owner.directory);
           spec.proxyPort = proxy.port;
           // Linux: the sandbox's own 127.0.0.1:<port> is served by the forwarder, which talks to the proxy's socket.
           const forwarder = shared.backend.linkedNetwork ? findForwarder() : undefined;
-          if (forwarder) spec.bridge = { dir: bridgeDir(entry), port: proxy.port, forwarder };
+          if (forwarder) {
+            const dir = owner.sessionID ? bridgeDir(runtime(owner.sessionID, owner.directory)) : externalDir(owner.directory);
+            spec.bridge = { dir, port: proxy.port, forwarder };
+          }
           Object.assign(env, proxyEnv(proxy.port, settings.localhost));
         }
         env.OPENCODE_SANDBOX = shared.backend.name;

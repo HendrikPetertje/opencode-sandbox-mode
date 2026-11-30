@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ENV_MODES, isValidEnvPattern, type EnvMode } from "./env.ts";
+import { DEFAULT_RETENTION_DAYS } from "./logs.ts";
 import { configDir, expandHome } from "./paths.ts";
 
 export const NETWORK_OUT = ["open", "ask", "closed"] as const;
@@ -41,6 +42,8 @@ export interface Options {
   homeLinks: string[];
   /** Environment variable names (`*` at the start or end matches) passed on to every sandboxed command, in every project. */
   forwardEnv: string[];
+  /** Days of logs to keep, counting today: older rotated files (`sandbox.YYYY-MM-DD.log`, `tui.…`) are deleted. 0 keeps everything. */
+  logRetentionDays: number;
   /** Entries of your own `PATH` to remove (`*` matches anything, `~` is your home), put in front, and put behind. See env.ts. */
   pathDrop: string[];
   pathPrepend: string[];
@@ -152,6 +155,7 @@ export function parseOptions(raw: Record<string, unknown> | undefined): Options 
     credentialPaths: strings(options.credentialPaths) ?? DEFAULT_CREDENTIALS,
     homeLinks: strings(options.homeLinks) ?? [],
     forwardEnv: (strings(options.forwardEnv) ?? []).filter(isValidEnvPattern),
+    logRetentionDays: Math.floor(seconds(options.logRetentionDays, DEFAULT_RETENTION_DAYS)),
     pathDrop: strings(options.pathDrop) ?? [],
     pathPrepend: strings(options.pathPrepend) ?? [],
     pathAppend: strings(options.pathAppend) ?? [],

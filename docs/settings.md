@@ -109,8 +109,9 @@ and its own allow/reject answers. The sandbox home folder is shared by all sessi
 A session's runtime is released when you close its tab. Runtimes of tabs closed while OpenCode wasn't watching (a
 crash, quitting OpenCode) are released after two hours without network use or shell commands.
 
-Your own `!` shell commands in OpenCode aren't tied to a session, so in ask mode they get no network (as if it were
-closed). For commands of your own with network, use [`oc-sandbox`](oc-sandbox.md).
+Your own `!` shell commands in OpenCode aren't tied to a session either. In ask mode they use the project's proxy, like
+[`oc-sandbox`](oc-sandbox.md): new hosts open the popup in the session used last in that project, and if you don't
+answer, the connection is refused but the agent isn't stopped.
 
 ## Forward ENV variables
 

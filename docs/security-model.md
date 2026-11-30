@@ -2,8 +2,8 @@
 
 ## What is sandboxed
 
-- **The agent's `shell` tool**, and OpenCode `!` commands (they go through the same hook, without a session, so in ask
-  mode they have no network).
+- **The agent's `shell` tool**, and OpenCode `!` commands (they go through the same hook; with no session they use the
+  project's proxy, like `oc-sandbox`).
 - **Your own commands**, through [`oc-sandbox`](oc-sandbox.md).
 - **Local MCP servers**, only the ones you list in [`sandboxMcp`](mcp.md).
 - **`webfetch`**: it runs inside OpenCode, but its host goes through the same network setting, lists and popup.

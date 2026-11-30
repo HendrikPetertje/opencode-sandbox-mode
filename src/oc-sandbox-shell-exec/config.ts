@@ -10,8 +10,8 @@ export const COMMAND = "oc-sandbox";
 /** What the settings row shows, and what Enter copies (without the placeholder). */
 export const PREFIX = `${COMMAND} -- `;
 export const PREFIX_PLACEHOLDER = `${PREFIX}<cmd>`;
-/** The label the network popup shows for connections of these commands. */
-export const ASK_LABEL = `your own command (${COMMAND})`;
+/** The label the network popup shows for connections of your own commands (`oc-sandbox`, and `!` in OpenCode). */
+export const ASK_LABEL = `your own command`;
 
 export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "oc-sandbox.sh");
 

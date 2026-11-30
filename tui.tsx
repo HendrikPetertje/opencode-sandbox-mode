@@ -7,7 +7,7 @@ import { RGBA, TextAttributes, createClipboard, createHostClipboard, createRende
 import { useTerminalDimensions } from "@opentui/solid";
 import { createEffect, createRoot, createSignal, on as track } from "solid-js";
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { COMMAND, guide, PREFIX, PREFIX_PLACEHOLDER } from "./src/oc-sandbox-shell-exec/config.ts";
@@ -15,6 +15,7 @@ import { stateDir } from "./src/paths.ts";
 import type { ProjectSettings, SettingRow } from "./src/options.ts";
 import { isValid } from "./src/patterns.ts";
 import { isValidEnvPattern, isValidPathEntry, type PathKind } from "./src/env.ts";
+import { appendLog } from "./src/logs.ts";
 import type { SandboxInfo } from "./src/sandboxes.ts";
 import { SandboxMode } from "./src/rpc.ts";
 
@@ -127,11 +128,11 @@ function stateFolderLabel(): string {
   return dir.startsWith(`${home}/`) ? `~/${dir.slice(home.length + 1)}` : dir;
 }
 
-/** Popup routing and RPC failures on the TUI side: ~/.local/state/opencode-sandbox-mode/tui.log. */
+/** Popup routing and RPC failures on the TUI side: ~/.local/state/opencode-sandbox-mode/tui.log (rotated daily, see logs.ts). */
+let logRetentionDays: number | undefined;
 function tuiLog(event: string, data: Record<string, unknown>): void {
   try {
-    mkdirSync(stateDir(), { recursive: true });
-    appendFileSync(join(stateDir(), "tui.log"), `${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, event, ...data })}\n`);
+    appendLog("tui", `${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, event, ...data })}\n`, { retentionDays: logRetentionDays });
   } catch {}
 }
 
@@ -200,6 +201,8 @@ export default Plugin.define({
       update((draft) => {
         draft.states[key(sessionID)] = payload as Payload;
         if (typeof payload.keybind === "string") draft.keybind = payload.keybind;
+        // The window's own log follows the server's retention option.
+        if (typeof payload.logRetentionDays === "number") logRetentionDays = payload.logRetentionDays;
       });
       if (sessionID && sessionID === currentSession()) syncAsks(payload as Payload);
     };
@@ -327,16 +330,16 @@ export default Plugin.define({
       let pendingD = 0;
       let pendingG = 0;
 
-      const entries = () => {
+      const entries = (): string[] => {
         const v = view();
         const s = state();
-        return v && s ? s.lists[v.scope][v.kind] : [];
+        return v && s ? (s.lists as any)[v.scope][v.kind] : [];
       };
-      const configEntries = () => {
+      const configEntries = (): string[] => {
         const v = view();
         if (v?.scope === "env") return state()?.lists.envConfig ?? [];
         if (v?.scope === "path") return state()?.lists.pathConfig[v.kind] ?? [];
-        return v?.scope === "global" ? state()?.lists.config[v.kind] ?? [] : [];
+        return v?.scope === "global" ? state()?.lists.config[v.kind as "allow" | "deny"] ?? [] : [];
       };
       const length = () => (inSandboxes() ? sbx()!.length : view() ? entries().length : state()?.rows.length ?? 0);
       const move = (delta: number) => {

@@ -111,7 +111,7 @@ describe("proxy", () => {
         socket.write(Buffer.concat([Buffer.from([5, 1, 0, 3, host.length]), host, Buffer.from([1, 187])]));
       });
       const chunks: Buffer[] = [];
-      socket.on("data", (chunk) => chunks.push(chunk));
+      socket.on("data", (chunk) => chunks.push(chunk as Buffer));
       socket.on("close", () => resolve(Buffer.concat(chunks)));
     });
     expect(seen).toEqual(["example.com:443"]);
@@ -189,7 +189,7 @@ describe("config lock", () => {
     const savedState = process.env.XDG_STATE_HOME;
     process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "sbx-lock-state-"));
     try {
-      saveProject({ directory: dir, settings: row, lists: { allow: [], deny: [] } });
+      saveProject({ directory: dir, settings: row, lists: { allow: [], deny: [] }, env: { allow: [], deny: [] }, path: { prepend: [], append: [], drop: [] } });
       expect(JSON.parse(readFileSync(projectFile(dir), "utf8")).settings.lockConfig).toBeUndefined();
       expect(loadProject(dir, parseOptions({})).settings.lockConfig).toBe(true);
     } finally {
@@ -334,7 +334,7 @@ describe("remove sandbox files", () => {
       const [a, b] = ["/work/a", "/work/b"];
       for (const directory of [a!, b!]) {
         mkdirSync(join(homeDir(directory), ".cache"), { recursive: true });
-        saveProject({ directory, settings: settings, lists: { allow: ["^x$"], deny: [] } });
+        saveProject({ directory, settings: settings, lists: { allow: ["^x$"], deny: [] }, env: { allow: [], deny: [] }, path: { prepend: [], append: [], drop: [] } });
       }
       symlinkSync(join(outside, "npmrc"), join(homeDir(a!), ".npmrc"));
       expect(hasProjectFiles(a!)).toBe(true);
@@ -379,7 +379,7 @@ describe("list all sandboxes", () => {
   };
   const make = (directory: string, enabled = false, allow = ["^x$"]) => {
     mkdirSync(homeDir(directory), { recursive: true });
-    saveProject({ directory, settings: { ...settings, enabled }, lists: { allow, deny: [] } });
+    saveProject({ directory, settings: { ...settings, enabled }, lists: { allow, deny: [] }, env: { allow: [], deny: [] }, path: { prepend: [], append: [], drop: [] } });
   };
 
   test("lists projects, marks missing folders, and finds leftover homes without a settings file", () =>

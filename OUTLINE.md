@@ -50,6 +50,7 @@ user commits and pushes himself (GPG signing), agents never commit.
 | `src/project-tracked.ts` | Project-tracked mode: paths (`.opencode-sandbox/`, `sandbox.settings.json`, `homeDir/`), `readShared` (sanitizes: known keys and valid values only), `writeShared` (atomic, also makes `homeDir`), `sharedMtime`. `LOCAL_ONLY` keys (`enabled`, `lockConfig`, `storage`) never go in the file. | `env.ts`, `options.ts` |
 | `src/home-sync.ts` | `syncHomeDir` / `syncProjectHome`: copies `homeDir` files into the sandbox home one way. Manifest (`homes/<hash>.sync.json`, outside the home) holds `size:mtime` of what was copied; a file is copied when missing or when its source signature changed. Never follows symlinks (source symlinks are skipped; a symlink in the home is replaced at a file's place, and a symlinked folder makes the file skip), because it runs outside the sandbox. | `state.ts`, `project-tracked.ts` |
 | `src/config-skill.ts` | The `sandbox-project-config` skill: `loadConfigSkill` parses `skills/sandbox-project-config/SKILL.md` (frontmatter `name`/`description`, body = content; `path` is the file). `index.ts` registers it with `ctx.skill.transform` only while the sandbox is **off** for this copy's location (`project(fallbackDir())`), removes it when on, and `toggle` calls `reloadSkills` on every live copy (each location has its own skill list, like MCP). The test checks that the skill text still names every shared setting, value and option, and that its JSON example is valid, so changing those means updating the skill. | `project-tracked.ts` |
+| `src/logs.ts` | `appendLog` (used by `log()` in `index.ts` and `tuiLog` in `tui.tsx`): one current file per log, rotated when a line of a new day is written (the old file becomes `<name>.YYYY-MM-DD.log`, named after its last write; an already existing dated file is never overwritten), then `cleanLogs` deletes the plugin's own dated files that are `logRetentionDays` or more days old (7 keeps today plus 6 days; 0 keeps all). The day each file was last checked is cached, so a line costs one comparison. | `paths.ts` |
 | `src/sandbox.test.ts` | `bun test`: patterns, options, profiles, proxy (CONNECT, SOCKS5), a live Seatbelt run on macOS. | pure modules |
 
 ## Concepts
@@ -77,7 +78,8 @@ user commits and pushes himself (GPG signing), agents never commit.
    session): `shellOwner(cwd)` takes the **oldest unmatched** running shell call
    whose project contains the cwd (within 30 s). No match = not an agent call
    (the user's `!` command): project = deepest known session directory around
-   the cwd, no session, so ask mode gets no proxy (acts as closed).
+   the cwd, no session. In ask mode such a command uses the project's proxy (`externalProxy`, the one `oc-sandbox`
+    uses; Linux: `externalDir` for the bridge), whose asks go to the project's session used last (`decideExternal`, quiet).
 3. Project disabled, or `shared.problem` set -> return (command runs normally).
 4. Build a `Spec`: settings, synthetic HOME (`homes/<projectHash>`; project-tracked: `syncProjectHome` copies `homeDir` in
    after `homeLinks`), credential/extra paths (from the **current** options), `readOnlyDir` (`.opencode-sandbox`).
@@ -245,7 +247,7 @@ order matters:
 | Global lists | all projects | `…/global.json` (+ `allow`/`deny` options, read-only) |
 | Sandbox HOME | project | `…/homes/<hash>/` |
 | Linux bridge (socket + forwarder) | runtime | `…/run/<hash(sessionID)>/`, removed on release |
-| Log (ask, answer, timeout, runtime start/release, errors) | disk | `…/sandbox.log` (append only, not trimmed yet) |
+| Log (ask, answer, timeout, runtime start/release, errors) | disk | `…/sandbox.log`, rotated once a day into `sandbox.YYYY-MM-DD.log` by the first line of a new day; rotated files older than `logRetentionDays` (7, counting today; 0 keeps all) are deleted (`src/logs.ts`, also for `tui.log`; the TUI gets the option through the `state` payload) |
 | Runtimes, asks, session map, running shell calls, tool calls in flight (`calls`), MCP proxies (`mcpProxies`, per project, stable port), failed/checked sessions, live copies | process memory | `globalThis.__opencodeSandboxMode` |
 | Per-MCP-server `HOME` | server and project | `…/mcp/<name>/<hash>/` (wiped with the project) |
 | Heartbeat of each OpenCode process | process | `…/live/<pid>.json` (pid, time, projects with the sandbox on, and the `external` entries `oc-sandbox` reads), refreshed every 20 s (`shared.heartbeat`), removed on exit; ignored when older than 90 s or the pid is dead |
@@ -364,8 +366,18 @@ The plugins never import each other; they meet on `globalThis`:
 
 ```sh
 bun test                                  # in the plugin folder, on the host (the Seatbelt test needs macOS)
-bun build --no-bundle index.ts >/dev/null # syntax check; same for tui.tsx
+bun build --no-bundle index.ts >/dev/null # syntax check only; same for tui.tsx
+sh scripts/typecheck.sh                   # the type check (also: bun run typecheck)
 ```
+
+**Type check.** OpenCode loads the TypeScript directly and Bun doesn't check types, so `scripts/typecheck.sh` is the only
+type check. It runs `tsc -p tsconfig.json` in a throwaway podman container (`docker.io/library/node:24`; nothing is
+installed on the host or in the plugin folder): it copies the plugin without `.git` and `node_modules`, installs
+`@opencode/plugin@2.3.2` (override with `OPENCODE_PLUGIN`), `@opentui/core`, `@opentui/solid`, `solid-js@1.9` (**1.9**, not
+2.x, as in auto-mode's OUTLINE), `typescript`, `@types/node` and `@types/bun` (for `bun:test`), and checks `index.ts`,
+`tui.tsx` and `src/**` (tests included) with `strict`, `jsxImportSource: "@opentui/solid"` and
+`allowImportingTsExtensions`. It takes about 25 seconds and prints `typecheck: ok`. Run it after changing types or the
+RPC payloads: the TUI reads server payloads through its own `Payload` type, which nothing else keeps in step.
 
 Linux: run in a throwaway privileged container (unprivileged nested
 namespaces fail with `RTM_NEWADDR`), install bubblewrap, mount the plugin
@@ -387,10 +399,7 @@ Its podman VM clock is skewed: apt needs
   proxy credentials.
 - MCP attribution to a session is a heuristic (`mcpOwner`: latest tool call in flight, else the project's latest
   runtime); two sessions calling servers at the same moment can swap.
-- The user's `!` commands get no proxy in ask mode (no session to ask).
 - `shellOwner` matches by time and cwd; two sessions in the same project
   starting shell calls at the same moment could swap runtimes (same project
   settings, only the one-off answers and popup target differ).
 - macOS: unix sockets stay reachable (DNS, but also the podman/docker socket).
-- `sandbox.log` grows without trimming.
-- No `tsc` in the repo; type-check like auto-mode does (see its OUTLINE).

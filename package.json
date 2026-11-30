@@ -7,7 +7,8 @@
     "./tui": "./tui.tsx"
   },
   "scripts": {
-    "test": "bun test"
+    "test": "bun test",
+    "typecheck": "sh scripts/typecheck.sh"
   },
   "peerDependencies": {
     "@opencode/plugin": "^2.3.0",

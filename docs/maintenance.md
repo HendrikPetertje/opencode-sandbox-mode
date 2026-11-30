@@ -14,8 +14,9 @@ folder** in the settings modal opens it in Finder (or your file manager on Linux
 | `mcp/<name>/<hash>/` | The folder of a sandboxed MCP server for a project |
 | `run/<hash>/` (Linux) | A session's or a project's proxy socket and forwarder, removed when released |
 | `live/<pid>.json` | The heartbeat of each running OpenCode (see below) |
-| `sandbox.log` | Ask popups, answers, timeouts, settings reloads and errors, for troubleshooting. It is not trimmed |
-| `tui.log` | Whether each OpenCode window showed a popup, for troubleshooting |
+| `sandbox.log` | Today's log: ask popups, answers, timeouts, settings reloads and errors, for troubleshooting |
+| `sandbox.YYYY-MM-DD.log` | Earlier days, rotated when the first line of a new day is written. Deleted after `logRetentionDays` (7) |
+| `tui.log` | Whether each OpenCode window showed a popup, for troubleshooting. Rotated and cleaned the same way (`tui.YYYY-MM-DD.log`) |
 
 In a project, `.opencode-sandbox/` (project-tracked mode) is yours: the plugin never deletes it.
 
