@@ -23,7 +23,7 @@ import { startProxy, type Proxy } from "./src/proxy.ts";
 import { SandboxMode } from "./src/rpc.ts";
 import { hasProjectFiles, homeDir, loadGlobal, loadProject, refreshShared, removeProjectFiles, removeProjectFilesByHash, saveGlobal, saveProject, setStorage, type Lists, type ProjectState } from "./src/state.ts";
 import { countSandboxes, HEARTBEAT_MS, listSandboxes, removeLive, writeLive } from "./src/sandboxes.ts";
-import { ASK_LABEL } from "./src/oc-sandbox-shell-exec/config.ts";
+import { ASK_LABEL, COMMAND, guide, PREFIX, PREFIX_PLACEHOLDER } from "./src/oc-sandbox-shell-exec/config.ts";
 import type { ExternalProject } from "./src/oc-sandbox-shell-exec/index.ts";
 
 const LOOKUP_TIMEOUT_MS = 3_000;
@@ -404,6 +404,9 @@ export default Plugin.define({
         rows: SETTING_ROWS,
         files: { home: homeDir(directory), exists: hasProjectFiles(directory) },
         sandboxCount: countSandboxes(),
+        // For the desktop window, which can't read the filesystem or the environment itself.
+        stateDir: stateDir(),
+        command: { name: COMMAND, prefix: PREFIX, placeholder: PREFIX_PLACEHOLDER, guide: guide() },
         lists: {
           project: state.lists,
           global: globalLists(),
@@ -537,6 +540,9 @@ export default Plugin.define({
         const state = await projectOf(input);
         const key = input?.key as SettingKey;
         if (key in state.settings && key !== ("enabled" as string)) {
+          // `value` (from the desktop dropdowns) sets an exact value; without it `step` cycles, as in the TUI.
+          const want = typeof input?.value === "string" ? input.value : undefined;
+          if (want !== undefined && state.settings[key] === want) return statePayload(input ?? {});
           if (key === "storage") {
             const target = state.settings.storage === "project" ? "local" : "project";
             try {
@@ -552,7 +558,12 @@ export default Plugin.define({
             await beat();
             return statePayload(input ?? {});
           }
-          state.settings = adjust(state.settings, key, input?.step === -1 ? -1 : 1, shared.backend?.linkedNetwork ?? false);
+          const linkedNetwork = shared.backend?.linkedNetwork ?? false;
+          if (want !== undefined) {
+            let next = state.settings;
+            for (let i = 0; i < 4 && next[key] !== want; i++) next = adjust(next, key, 1, linkedNetwork);
+            state.settings = next;
+          } else state.settings = adjust(state.settings, key, input?.step === -1 ? -1 : 1, linkedNetwork);
           save(state);
           await beat();
           // MCP servers get their command (and the project folder as writable) when they start.

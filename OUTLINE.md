@@ -11,8 +11,8 @@ in step with behaviour changes: a setting or option is documented in
 
 An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x, V1 is not supported) that
 runs the agent's `shell` tool inside an OS sandbox: Seatbelt (`sandbox-exec`)
-on macOS, bubblewrap (`bwrap`) on Linux. Opt-in per project. Two halves from one
-package (`package.json` `exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`):
+on macOS, bubblewrap (`bwrap`) on Linux. Opt-in per project. Three halves from one
+package (`package.json` `exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`, `./gui-experimental` -> `dist/gui-experimental.cjs`, built from `gui.tsx`):
 
 - **Server half** (`index.ts`): wraps shell commands (`shell.hook("create.before")`),
   runs one network proxy per session for "ask" mode, checks `webfetch` hosts,
@@ -21,6 +21,7 @@ package (`package.json` `exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`):
 - **TUI half** (`tui.tsx`): footer cube icon, settings modal with list editors,
   the "ask" popup, notifications. It has **no access to server options or
   state** and talks to the server only through the RPC in `src/rpc.ts`.
+- **GUI half** (`gui.tsx`, OpenCode Desktop): header/titlebar cube and the settings dialog. See "Desktop GUI half".
 
 Registered in `~/.config/opencode/opencode.jsonc` as
 `{ "package": "./configured-plugins/sandbox-mode", "options": { ... } }`, before
@@ -52,6 +53,29 @@ user commits and pushes himself (GPG signing), agents never commit.
 | `src/config-skill.ts` | The `sandbox-project-config` skill: `loadConfigSkill` parses `skills/sandbox-project-config/SKILL.md` (frontmatter `name`/`description`, body = content; `path` is the file). `index.ts` registers it with `ctx.skill.transform` only while the sandbox is **off** for this copy's location (`project(fallbackDir())`), removes it when on, and `toggle` calls `reloadSkills` on every live copy (each location has its own skill list, like MCP). The test checks that the skill text still names every shared setting, value and option, and that its JSON example is valid, so changing those means updating the skill. | `project-tracked.ts` |
 | `src/logs.ts` | `appendLog` (used by `log()` in `index.ts` and `tuiLog` in `tui.tsx`): one current file per log, rotated when a line of a new day is written (the old file becomes `<name>.YYYY-MM-DD.log`, named after its last write; an already existing dated file is never overwritten), then `cleanLogs` deletes the plugin's own dated files that are `logRetentionDays` or more days old (7 keeps today plus 6 days; 0 keeps all). The day each file was last checked is cached, so a line costs one comparison. | `paths.ts` |
 | `src/sandbox.test.ts` | `bun test`: patterns, options, profiles, proxy (CONNECT, SOCKS5), a live Seatbelt run on macOS. | pure modules |
+
+## Desktop GUI half (`gui.tsx`)
+
+Experimental desktop API (`./gui-experimental`, https://opencode.ai/docs/build/plugins/gui). Same pattern as
+auto-mode (see its OUTLINE: build, loading gotchas, layout rules). Only the cube and the modal are ported.
+
+- **Entry points:** `Slot` `session.header` (icon button, cube / crossed cube, `pressed` while on), `TitlebarItem` on the
+  start screen only, `Command` `/sandbox`. Icons are declared SVGs (`gui/icons/cube*.svg`, `ctx.icons`).
+- **Modal** (`ctx.dialogs.open` + `ctx.ui.Dialog`, `x-large`): three views in one component: settings, list editor
+  (`view`), all sandboxes (`sbx`). Sub-dialogs (`ctx.dialogs.prompt` / `confirm`) stack on top, so the modal is **not**
+  closed and reopened like in the TUI; `subOpen` makes the document key handler ignore keys meanwhile.
+- **Controls:** booleans are `ui.Switch`, `networkOut` / `networkIn` / `forwardEnvMode` / `storage` are `ui.Select`
+  (`CHOICES`), the rest is text that acts on click. On Linux `networkIn` and `localhost` stay text (linked network).
+- **Keys** on `document` (so footer clicks don't lose them): `j k gg G ctrl+d/u`, `h l space enter e o r a p dd -`;
+  back in sub views is the top-left arrow button and `Backspace` (`h` still works but is not advertised).
+- **Server additions for the window:** the `state` payload carries `stateDir` and `command` (`name`, `prefix`,
+  `placeholder`, `guide`), because a window has no filesystem/env. `setSetting` accepts `value` (exact value, used by
+  the dropdowns; loops `adjust` so the Linux network linking still applies) next to `step` (TUI cycling).
+- **Window code can't use Node:** only pure modules are imported at runtime (`patterns.ts`, `env.ts` validators);
+  open-folder uses `ctx.desktop.reveal` (falls back to copying the path), clipboard `ctx.system.copy`.
+- **Not ported:** the ask popup (a new host in `ask` mode times out and is refused on desktop; toasts with
+  Allow/Reject actions are the obvious fix), `failed` / `halted` notifications, releasing a runtime on tab close (the
+  2 h idle sweep does it).
 
 ## Concepts
 

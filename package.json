@@ -4,16 +4,23 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
-    "./tui": "./tui.tsx"
+    "./tui": "./tui.tsx",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "sh scripts/typecheck.sh"
+    "typecheck": "sh scripts/typecheck.sh",
+    "build": "vite build"
   },
   "peerDependencies": {
     "@opencode/plugin": "^2.3.0",
     "@opentui/core": ">=0.8.4",
     "@opentui/solid": ">=0.8.4",
     "solid-js": ">=1.9.0"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0",
+    "vite-plugin-solid": "^2.11.0",
+    "solid-js": "^1.9.0"
   }
 }
