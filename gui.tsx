@@ -11,6 +11,7 @@ import { isValid } from "./src/patterns.ts";
 import { isValidEnvPattern, isValidPathEntry, type PathKind } from "./src/env.ts";
 import type { SandboxInfo } from "./src/sandboxes.ts";
 import { SandboxMode } from "./src/rpc.ts";
+import { installLeader } from "./gui/leader.ts";
 import cube from "./gui/icons/cube.svg?raw";
 import cubeOff from "./gui/icons/cube-off.svg?raw";
 
@@ -686,6 +687,14 @@ export default Plugin.define({
       run: () => openModal(ctx.sessions.current()),
     }));
 
-    return () => stop?.();
+    // The TUI's `<leader>o` (the `keybind` option, `leader` for the leader chord; default ctrl+o).
+    const offKeys = installLeader(ctx.options.leader as string | undefined, [
+      { bind: typeof ctx.options.keybind === "string" ? ctx.options.keybind : "<leader>o", run: () => openModal(ctx.sessions.current()) },
+    ]);
+
+    return () => {
+      stop?.();
+      offKeys();
+    };
   },
 });

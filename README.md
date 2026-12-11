@@ -83,6 +83,27 @@ couldn't start (see [When the sandbox can't start](docs/security-model.md#when-t
 
 Every setting, with the keys of the modal, is in [Settings](docs/settings.md).
 
+## Desktop app
+
+The plugin also has a part for OpenCode Desktop (`gui.tsx`): a cube button in the session header (the titlebar on the
+start screen) opens the settings dialog with the same views as the terminal modal: switches and dropdowns for the
+settings, the allow/block/ENV/PATH list editors (back with the arrow or `Backspace`), and all sandboxes with wipe. Add,
+edit and confirm dialogs open on top of it. `<leader>o` (the `keybind` option; leader `ctrl+o`, option `leader`) and
+`/sandbox` open it. The network "ask" popup is **not** in the desktop app yet: with network out on `ask`, a new host
+times out and is refused there.
+
+Build it once (the bundle is not committed, `dist/` is ignored), without installing anything in the plugin folder:
+
+```bash
+cd ~/.config/opencode/configured-plugins/sandbox-mode
+podman run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out docker.io/library/node:24 sh -c \
+  'mkdir /app && cd /app && cp -r /src/* . && npm i --silent @opencode/plugin@latest vite@7 vite-plugin-solid@2 solid-js@1.9 effect \
+   && npx vite build && cp dist/gui-experimental.cjs /out/'
+```
+
+Then restart OpenCode once so its background service offers the desktop part (check `opencode api get /api/plugin`:
+the plugin lists `"gui": true`). Rebuild after changing `gui.tsx`; the open windows reload by themselves.
+
 ## Documentation
 
 | | |
