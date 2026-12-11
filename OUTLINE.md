@@ -35,7 +35,7 @@ user commits and pushes himself (GPG signing), agents never commit.
 | File | Role | Imports from |
 |---|---|---|
 | `index.ts` | Server plugin: shared state, sessions and runtimes, the `decide` network pipeline, proxies, RPC handlers, hooks, idle sweep, `sandbox.log`. | everything in `src/` |
-| `tui.tsx` | TUI plugin: `FooterIcon`, `Modal` (settings, list and all-sandboxes views), `AskPopup`, event listeners, tab-close tracking, keymaps, colours. | `src/rpc.ts`, `src/options.ts` (types), `src/patterns.ts` (`isValid`), `src/paths.ts` (`stateDir`), `src/sandboxes.ts` (type `SandboxInfo`) |
+| `tui.tsx` | TUI plugin: `FooterIcon`, `Modal` (settings, list and all-sandboxes views), `AskPopup`, event listeners, tab-close tracking, keymaps, colours. | `src/rpc.ts`, `src/options.ts` (types), `src/patterns.ts` (`isValid`), `src/sandboxes.ts` (type `SandboxInfo`). No Node/filesystem access: folders are opened and `tui.log` is written by the server through RPC. |
 | `src/options.ts` | `parseOptions` (plugin options -> `Options`; `defaults` are the settings for projects not seen yet), `ProjectSettings`, `SETTING_ROWS` (modal rows incl. list rows `list:<scope>:<kind>` and the action row `openState`), `adjust` (h/l/space), `linkNetwork` (Linux: in follows out), `DEFAULT_CREDENTIALS`, `resolveOptions` (reads the jsonc file named by the `extends` option; its keys win over the inline ones; `stripJsonc`), `lockConfig` (a setting that is never stored), `mcpProjectWrite`, `fillSettings` (defaults for keys a cached older state lacks), `homeLinks`, `sandboxMcp` entries (`{ name, args }`). | `paths.ts` |
 | `src/state.ts` | `homeDir`, `mcpDirsOf`, `hasProjectFiles` and `removeProjectFiles` (home + MCP folders + `projects/<hash>.json` for one project; symlinks are removed, not followed). Sync JSON files: `projects/<hash>.json` (`{ directory, settings, lists }`) and `global.json` (`{ allow, deny }`). Atomic writes (tmp + rename). | `paths.ts` |
 | `src/patterns.ts` | Allow/block entries are **regexes on `host:port`**, case-insensitive, compiled once (`compile` cache). `judge`: block wins, then allow, else `ask`. `exact(target)` = escaped `^host:port$` (what the popup saves). | - |
@@ -68,11 +68,13 @@ auto-mode (see its OUTLINE: build, loading gotchas, layout rules). Only the cube
   (`CHOICES`), the rest is text that acts on click. On Linux `networkIn` and `localhost` stay text (linked network).
 - **Keys** on `document` (so footer clicks don't lose them): `j k gg G ctrl+d/u`, `h l space enter e o r a p dd -`;
   back in sub views is the top-left arrow button and `Backspace` (`h` still works but is not advertised).
-- **Server additions for the window:** the `state` payload carries `stateDir` and `command` (`name`, `prefix`,
+- **Server additions for the windows (TUI and GUI):** the `state` payload carries `stateDir`, `stateDirLabel` and `command` (`name`, `prefix`,
   `placeholder`, `guide`), because a window has no filesystem/env. `setSetting` accepts `value` (exact value, used by
   the dropdowns; loops `adjust` so the Linux network linking still applies) next to `step` (TUI cycling).
 - **Window code can't use Node:** only pure modules are imported at runtime (`patterns.ts`, `env.ts` validators);
   open-folder uses `ctx.desktop.reveal` (falls back to copying the path), clipboard `ctx.system.copy`.
+- **Windows never touch the machine:** the RPC `openFolder` (only `state` or `tracked`, never an arbitrary path) and
+  `log` exist so the TUI and the GUI follow the same access pattern: anything that needs Node runs on the server.
 - **Not ported:** the ask popup (a new host in `ask` mode times out and is refused on desktop; toasts with
   Allow/Reject actions are the obvious fix), `failed` / `halted` notifications, releasing a runtime on tab close (the
   2 h idle sweep does it).
@@ -271,7 +273,7 @@ order matters:
 | Global lists | all projects | `…/global.json` (+ `allow`/`deny` options, read-only) |
 | Sandbox HOME | project | `…/homes/<hash>/` |
 | Linux bridge (socket + forwarder) | runtime | `…/run/<hash(sessionID)>/`, removed on release |
-| Log (ask, answer, timeout, runtime start/release, errors) | disk | `…/sandbox.log`, rotated once a day into `sandbox.YYYY-MM-DD.log` by the first line of a new day; rotated files older than `logRetentionDays` (7, counting today; 0 keeps all) are deleted (`src/logs.ts`, also for `tui.log`; the TUI gets the option through the `state` payload) |
+| Log (ask, answer, timeout, runtime start/release, errors) | disk | `…/sandbox.log`, rotated once a day into `sandbox.YYYY-MM-DD.log` by the first line of a new day; rotated files older than `logRetentionDays` (7, counting today; 0 keeps all) are deleted (`src/logs.ts`, also for `tui.log`, which the server writes for the windows through the `log` RPC) |
 | Runtimes, asks, session map, running shell calls, tool calls in flight (`calls`), MCP proxies (`mcpProxies`, per project, stable port), failed/checked sessions, live copies | process memory | `globalThis.__opencodeSandboxMode` |
 | Per-MCP-server `HOME` | server and project | `…/mcp/<name>/<hash>/` (wiped with the project) |
 | Heartbeat of each OpenCode process | process | `…/live/<pid>.json` (pid, time, projects with the sandbox on, and the `external` entries `oc-sandbox` reads), refreshed every 20 s (`shared.heartbeat`), removed on exit; ignored when older than 90 s or the pid is dead |
@@ -360,7 +362,7 @@ different copy, and old copies stay alive until disposed.
   confirm the modal reopens through `open(sessionID, undefined, row, sandboxEntry)`.
 - Add/edit uses `context.ui.dialog.prompt`, which replaces the modal; the
   modal is reopened afterwards in the same list and position.
-- `openState` row opens `stateDir()` in Finder (`open`) / `xdg-open`, like
+- `openState` row asks the server (`openFolder` RPC, `which: "state"`) to open the state folder in Finder (`open`) / `xdg-open`, like
   auto-mode's log row.
 - Double-key sequences (`dd`, `gg`) are timestamps (600 ms), not keymap chords.
 

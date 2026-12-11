@@ -22,6 +22,8 @@ export const SandboxMode = Rpc.define({
     removeFiles: { input: object, output: object },
     sandboxes: { input: object, output: object },
     removeSandbox: { input: object, output: object },
+    openFolder: { input: object, output: object },
+    log: { input: object, output: object },
   },
   events: {
     changed: { schema: object },

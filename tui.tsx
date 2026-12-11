@@ -6,16 +6,9 @@ import { Plugin, usePlugin } from "@opencode/plugin/tui";
 import { RGBA, TextAttributes, createClipboard, createHostClipboard, createRendererClipboardAdapter } from "@opentui/core";
 import { useTerminalDimensions } from "@opentui/solid";
 import { createEffect, createRoot, createSignal, on as track } from "solid-js";
-import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { COMMAND, guide, PREFIX, PREFIX_PLACEHOLDER } from "./src/oc-sandbox-shell-exec/config.ts";
-import { stateDir } from "./src/paths.ts";
 import type { ProjectSettings, SettingRow } from "./src/options.ts";
 import { isValid } from "./src/patterns.ts";
 import { isValidEnvPattern, isValidPathEntry, type PathKind } from "./src/env.ts";
-import { appendLog } from "./src/logs.ts";
 import type { SandboxInfo } from "./src/sandboxes.ts";
 import { SandboxMode } from "./src/rpc.ts";
 
@@ -53,6 +46,10 @@ interface Payload {
   /** The sandbox home of this project and whether the sandbox left any files for it. */
   files?: { home: string; exists: boolean };
   sandboxCount?: number;
+  /** The state folder, with the home folder as `~`. */
+  stateDirLabel?: string;
+  /** The `oc-sandbox` command names and guide text, from the server. */
+  command?: { name: string; prefix: string; placeholder: string; guide: string };
 }
 
 type ListView = { scope: "project" | "global" | "env" | "path"; kind: "allow" | "deny" | "prepend" | "append" | "drop" };
@@ -121,38 +118,6 @@ const listTitle = (view: ListView) =>
 /** What the add prompt starts with. */
 const list0 = (view: ListView) => (view.scope === "project" || view.scope === "global" ? "^" : "");
 
-/** The state folder as shown in settings, with the home folder as `~`. */
-function stateFolderLabel(): string {
-  const dir = stateDir();
-  const home = homedir();
-  return dir.startsWith(`${home}/`) ? `~/${dir.slice(home.length + 1)}` : dir;
-}
-
-/** Popup routing and RPC failures on the TUI side: ~/.local/state/opencode-sandbox-mode/tui.log (rotated daily, see logs.ts). */
-let logRetentionDays: number | undefined;
-function tuiLog(event: string, data: Record<string, unknown>): void {
-  try {
-    appendLog("tui", `${JSON.stringify({ time: new Date().toISOString(), pid: process.pid, event, ...data })}\n`, { retentionDays: logRetentionDays });
-  } catch {}
-}
-
-/** Opens a folder in the OS file manager (Finder on macOS). */
-function openFolder(dir: string): void {
-  try {
-    const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
-    spawn(opener, [dir], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
-  } catch {}
-}
-
-/** Opens the state folder in the OS file manager. */
-function openStateFolder(): void {
-  const dir = stateDir();
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {}
-  openFolder(dir);
-}
-
 export default Plugin.define({
   id: "sandbox-mode.tui",
   async setup(context) {
@@ -160,6 +125,17 @@ export default Plugin.define({
       initial: { states: {} as Record<string, Payload>, keybind: "<leader>o", asks: [] as AskInfo[], now: Date.now() },
     });
     const rpc = () => context.client.rpc(SandboxMode) as any;
+    /** Popup routing and RPC failures: the server writes them to ~/.local/state/opencode-sandbox-mode/tui.log. */
+    const tuiLog = (event: string, data: Record<string, unknown>) => void rpc().log({ event, pid: process.pid, data }).catch(() => {});
+    /** Opens a folder in the file manager; the server spawns it. Returns the reason when it can't. */
+    const openFolder = async (which: "state" | "tracked", sessionID?: string): Promise<void> => {
+      try {
+        const reply = await rpc().openFolder({ which, sessionID, directory: directory() });
+        if (!reply?.ok) context.ui.toast.show({ variant: "warning", title: "Sandbox", message: String(reply?.reason ?? "Couldn't open the folder.") });
+      } catch (error) {
+        context.ui.toast.show({ variant: "error", title: "Sandbox", message: `Couldn't open the folder: ${(error as Error)?.message ?? error}` });
+      }
+    };
     const currentSession = () => {
       const route = context.ui.router.current();
       return route?.type === "session" ? route.sessionID : undefined;
@@ -201,8 +177,6 @@ export default Plugin.define({
       update((draft) => {
         draft.states[key(sessionID)] = payload as Payload;
         if (typeof payload.keybind === "string") draft.keybind = payload.keybind;
-        // The window's own log follows the server's retention option.
-        if (typeof payload.logRetentionDays === "number") logRetentionDays = payload.logRetentionDays;
       });
       if (sessionID && sessionID === currentSession()) syncAsks(payload as Payload);
     };
@@ -363,7 +337,7 @@ export default Plugin.define({
       const change = (step: -1 | 1) => {
         const setting = state()?.rows[row()];
         if (!setting) return;
-        if (setting.key === "openState") return step === 1 ? openStateFolder() : undefined;
+        if (setting.key === "openState") return step === 1 ? void openFolder("state") : undefined;
         if (setting.key === "copyCommand") return step === 1 ? void copyCommand() : undefined;
         if (setting.key === "removeFiles") return step === 1 ? void removeFiles() : undefined;
         if (setting.key === "sandboxes") {
@@ -410,14 +384,16 @@ export default Plugin.define({
           context.ui.toast.show({ variant: "info", title: "Sandbox", message: "There is no .opencode-sandbox folder yet: switch to project-tracked to make it." });
           return;
         }
-        openFolder(tracked.dir);
+        void openFolder("tracked", props.sessionID);
       };
 
       const copyCommand = async () => {
         if (!state()?.enabled) {
-          context.ui.toast.show({ variant: "warning", title: "Sandbox", message: `Turn the sandbox on first: ${COMMAND} only works while it is on for this project.` });
+          context.ui.toast.show({ variant: "warning", title: "Sandbox", message: `Turn the sandbox on first: ${state()?.command?.name ?? "oc-sandbox"} only works while it is on for this project.` });
           return;
         }
+        const PREFIX = state()?.command?.prefix ?? "";
+        if (!PREFIX) return;
         const clipboard = createClipboard({ host: createHostClipboard(), terminal: createRendererClipboardAdapter(context.renderer as any) });
         try {
           const result = await clipboard.writeText(PREFIX, { destination: "all-available", selection: "clipboard" });
@@ -624,8 +600,8 @@ export default Plugin.define({
       const linked = () => state()?.linkedNetwork ?? false;
       const on = () => state()?.enabled ?? false;
       const valueText = (setting: SettingRow) => {
-        if (setting.key === "openState") return stateFolderLabel();
-        if (setting.key === "copyCommand") return PREFIX_PLACEHOLDER;
+        if (setting.key === "openState") return state()?.stateDirLabel ?? "";
+        if (setting.key === "copyCommand") return state()?.command?.placeholder ?? "";
         if (setting.key === "removeFiles") return on() ? "disabled" : state()?.files?.exists ? "›" : "nothing to remove";
         if (setting.key === "sandboxes") {
           const count = state()?.sandboxCount ?? 0;
@@ -664,7 +640,7 @@ export default Plugin.define({
       const description = () => {
         const setting = state()?.rows[row()];
         if (setting?.key === "removeFiles" && on()) return "This option is disabled while the sandbox is enabled";
-        if (setting?.key === "copyCommand") return guide();
+        if (setting?.key === "copyCommand") return state()?.command?.guide ?? setting.description;
         if (setting?.key === "storage" && state()?.tracked?.error) {
           return `${setting.description}\n\nThe settings file can't be used, so the last good settings stay in force: ${state()!.tracked!.error}`;
         }

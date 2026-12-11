@@ -5,6 +5,7 @@
  * closes or after a while without use. See README.md and docs/.
  */
 import { Plugin } from "@opencode/plugin";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -130,11 +131,17 @@ const logError = (where: string, error?: unknown) => {
   log("error", { where, error: detail || "(no message)" });
 };
 /** Network decisions and errors, for troubleshooting: ~/.local/state/opencode-sandbox-mode/sandbox.log (rotated daily, see logs.ts). */
-function log(event: string, data: Record<string, unknown>): void {
+function log(event: string, data: Record<string, unknown>, file: "sandbox" | "tui" = "sandbox"): void {
   try {
     const retentionDays = ((globalThis as any).__opencodeSandboxMode as Shared | undefined)?.options?.logRetentionDays;
-    appendLog("sandbox", `${JSON.stringify({ time: new Date().toISOString(), event, ...data })}\n`, { retentionDays });
+    appendLog(file, `${JSON.stringify({ time: new Date().toISOString(), event, ...data })}\n`, { retentionDays });
   } catch {}
+}
+
+/** Opens a folder in the OS file manager (Finder on macOS). */
+function openFolder(dir: string): void {
+  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+  spawn(opener, [dir], { detached: true, stdio: "ignore" }).on("error", () => {}).unref();
 }
 
 export default Plugin.define({
@@ -406,6 +413,7 @@ export default Plugin.define({
         sandboxCount: countSandboxes(),
         // For the desktop window, which can't read the filesystem or the environment itself.
         stateDir: stateDir(),
+        stateDirLabel: stateDir().startsWith(`${homedir()}/`) ? `~/${stateDir().slice(homedir().length + 1)}` : stateDir(),
         command: { name: COMMAND, prefix: PREFIX, placeholder: PREFIX_PLACEHOLDER, guide: guide() },
         lists: {
           project: state.lists,
@@ -683,6 +691,30 @@ export default Plugin.define({
         log("sandbox.removed", { hash, directory: info.directory });
         emit("changed", {});
         return json({ removed: true, sandboxes: sandboxList(input, directory) });
+      },
+      // The windows can't spawn processes or write the log: they ask the server to. Only these two folders can be opened.
+      openFolder: async (input: any) => {
+        try {
+          if (input?.which === "state") {
+            mkdirSync(stateDir(), { recursive: true });
+            openFolder(stateDir());
+            return json({ ok: true });
+          }
+          if (input?.which === "tracked") {
+            const directory = input?.sessionID ? await sessionDir(input.sessionID, input?.directory) : input?.directory ?? fallbackDir();
+            const dir = sandboxDirOf(directory);
+            if (!existsSync(dir)) return json({ ok: false, reason: "There is no .opencode-sandbox folder yet." });
+            openFolder(dir);
+            return json({ ok: true });
+          }
+        } catch (error) {
+          return json({ ok: false, reason: String((error as Error)?.message ?? error) });
+        }
+        return json({ ok: false, reason: "Unknown folder." });
+      },
+      log: async (input: any) => {
+        log(String(input?.event ?? "event"), { pid: input?.pid, ...(typeof input?.data === "object" && input.data ? input.data : {}) }, "tui");
+        return json({ ok: true });
       },
       release: async (input: any) => {
         if (typeof input?.sessionID === "string") {
