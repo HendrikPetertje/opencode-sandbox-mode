@@ -11,14 +11,16 @@ oc-sandbox                           # a shell inside the sandbox
 
 ## Install
 
-Add this to `~/.zshrc` or `~/.bashrc`:
+Add a line like this to `~/.zshrc` or `~/.bashrc`. This is the one for a git install:
 
 ```bash
 source ~/.config/opencode/configured-plugins/sandbox-mode/src/oc-sandbox-shell-exec/oc-sandbox.sh
 ```
 
-The settings modal shows this line with the right path: select **Run your own commands** and look at the description
-below the rows. Pressing enter on the row copies `oc-sandbox -- ` to the clipboard. It needs bun, or node 24+.
+If you installed the plugin from npm, OpenCode keeps the package in its own plugin folder, so the path differs. The
+settings modal always shows the line with the right path for your install: select **Run your own commands** and look at
+the description below the rows. Pressing enter on the row copies `oc-sandbox -- ` to the clipboard. It needs bun, or
+node 24+.
 
 ## How it works
 

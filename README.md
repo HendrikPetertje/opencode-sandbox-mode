@@ -127,7 +127,11 @@ the plugin lists `"gui": true`). Rebuild after changing the desktop part (`gui.t
 | [Security model](docs/security-model.md) | What the sandbox protects and what it doesn't, Linux differences, auto-mode, failure behaviour |
 | [Maintenance](docs/maintenance.md) | Cleaning up, listing all sandboxes, the files on disk, logs |
 
-For people working on the plugin: [OUTLINE.md](OUTLINE.md).
+## Development
+
+`bun install`, then `bun run verify` (typecheck, Biome, tests, desktop build and a dependency check). The file map, the
+flows and how releases are made are in [OUTLINE.md](OUTLINE.md), which is written for people (and agents) working on the
+plugin.
 
 ## License
 
