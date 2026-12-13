@@ -16,6 +16,7 @@
     "gui.tsx",
     "src",
     "!src/**/*.test.ts",
+    "!src/tests",
     "skills",
     "dist",
     "OUTLINE.md"
