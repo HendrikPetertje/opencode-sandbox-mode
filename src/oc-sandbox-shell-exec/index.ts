@@ -1,17 +1,19 @@
-import { spawn } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { homedir, constants } from "node:os";
-import { backendFor, quote, type Backend, type Spec } from "../backend.ts";
-import { findForwarder } from "../bridge.ts";
-import { filterPath, forwardedEnv, type PathRules } from "../env.ts";
-import { syncProjectHome } from "../home-sync.ts";
-import { proxyEnv } from "../mcp.ts";
-import { linkNetwork, type ProjectSettings } from "../options.ts";
-import { isInside, linkIntoHome, lockedPaths, real } from "../paths.ts";
-import { sandboxDirOf } from "../project-tracked.ts";
-import { freshHeartbeats } from "../sandboxes.ts";
-import { homeDir } from "../state.ts";
-import { USAGE } from "./config.ts";
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { constants, homedir } from 'node:os';
+import { sandboxDirOf } from '../server/repositories/project-tracked.ts';
+import { freshHeartbeats } from '../server/repositories/sandboxes.ts';
+import { homeDir } from '../server/repositories/state.ts';
+import { type Backend, backendFor, quote, type Spec } from '../server/sandbox/backend.ts';
+import { findForwarder } from '../server/sandbox/bridge.ts';
+import { syncProjectHome } from '../server/sandbox/home-sync.ts';
+import { proxyEnv } from '../server/sandbox/mcp.ts';
+import { forwardedEnv, type PathRules } from '../shared/env.ts';
+import { linkNetwork, type ProjectSettings } from '../shared/options.ts';
+import { field } from '../shared/values.ts';
+import { filterPath } from '../utils/path-filter.ts';
+import { isInside, linkIntoHome, lockedPaths, real } from '../utils/paths.ts';
+import { USAGE } from './config.ts';
 
 /**
  * `oc-sandbox`: runs a command from your own terminal in the sandbox of the project you are in. Settings, lists and
@@ -38,15 +40,15 @@ export interface ExternalProject {
 export function readExternal(now = Date.now()): ExternalProject[] {
   return freshHeartbeats(now)
     .sort((a, b) => Number(b.at) - Number(a.at))
-    .flatMap((data) => (Array.isArray(data.external) ? data.external : []))
+    .flatMap((data): unknown[] => (Array.isArray(data.external) ? data.external : []))
     .filter(
-      (item: any): item is ExternalProject =>
-        typeof item?.directory === "string" &&
-        typeof item?.settings === "object" &&
-        typeof item?.env === "object" &&
-        Array.isArray(item?.forwardEnv) &&
-        Array.isArray(item?.credentialPaths) &&
-        Array.isArray(item?.homeLinks),
+      (item): item is ExternalProject =>
+        typeof field(item, 'directory') === 'string' &&
+        typeof field(item, 'settings') === 'object' &&
+        typeof field(item, 'env') === 'object' &&
+        Array.isArray(field(item, 'forwardEnv')) &&
+        Array.isArray(field(item, 'credentialPaths')) &&
+        Array.isArray(field(item, 'homeLinks')),
     );
 }
 
@@ -58,12 +60,12 @@ export interface Parsed {
 }
 
 export function parseArgs(args: string[]): Parsed {
-  const rest = args[0] === "--" ? args.slice(1) : [...args];
+  const rest = args[0] === '--' ? args.slice(1) : [...args];
   const env: Record<string, string> = {};
   while (rest.length > 0) {
-    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(rest[0]!);
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s.exec(rest[0]);
     if (!match) break;
-    env[match[1]!] = match[2]!;
+    env[match[1]] = match[2];
     rest.shift();
   }
   return { env, argv: rest };
@@ -73,7 +75,9 @@ export function parseArgs(args: string[]): Parsed {
 export function pickProject(cwd: string, projects: ExternalProject[], home = homedir()): ExternalProject | undefined {
   const here = real(cwd);
   return projects
-    .filter((entry) => isInside(here, real(entry.directory)) && (real(entry.directory) !== real(home) || here === real(home)))
+    .filter(
+      (entry) => isInside(here, real(entry.directory)) && (real(entry.directory) !== real(home) || here === real(home)),
+    )
     .sort((a, b) => real(b.directory).length - real(a.directory).length)[0];
 }
 
@@ -97,14 +101,14 @@ export function invocation(input: {
   if (home) {
     mkdirSync(home, { recursive: true });
     linkIntoHome(home, entry.homeLinks, entry.credentialPaths);
-    if (settings.storage === "project") syncProjectHome(entry.directory, home);
+    if (settings.storage === 'project') syncProjectHome(entry.directory, home);
   }
-  const shell = processEnv.SHELL || "/bin/sh";
+  const shell = processEnv.SHELL || '/bin/sh';
   const spec: Spec = {
     project: entry.directory,
     cwd,
-    shell: "/bin/sh",
-    command: parsed.argv.length > 0 ? `exec ${parsed.argv.map(quote).join(" ")}` : `exec ${quote(shell)} -i`,
+    shell: '/bin/sh',
+    command: parsed.argv.length > 0 ? `exec ${parsed.argv.map(quote).join(' ')}` : `exec ${quote(shell)} -i`,
     settings,
     home,
     credentialPaths: entry.credentialPaths,
@@ -112,9 +116,18 @@ export function invocation(input: {
     readOnlyDir: sandboxDirOf(entry.directory),
   };
 
-  const env = forwardedEnv(processEnv, { mode: settings.forwardEnvMode, allow: entry.env.allow, deny: entry.env.deny, always: entry.forwardEnv });
+  const env = forwardedEnv(processEnv, {
+    mode: settings.forwardEnvMode,
+    allow: entry.env.allow,
+    deny: entry.env.deny,
+    always: entry.forwardEnv,
+  });
   const sandboxHome = home ?? processEnv.HOME ?? homedir();
-  env.PATH = filterPath(env.PATH, entry.path ?? { drop: [], prepend: [], append: [] }, { sandbox: sandboxHome, real: homedir(), project: entry.directory });
+  env.PATH = filterPath(env.PATH, entry.path ?? { drop: [], prepend: [], append: [] }, {
+    sandbox: sandboxHome,
+    real: homedir(),
+    project: entry.directory,
+  });
   // A PATH given on the command line is yours and is used as it is.
   Object.assign(env, parsed.env);
   // What follows can't be overridden from the command line.
@@ -122,7 +135,7 @@ export function invocation(input: {
   env.PWD = cwd;
   env.OPENCODE_SANDBOX = backend.name;
 
-  if (settings.networkOut === "ask" && backend.supportsAsk && entry.proxy) {
+  if (settings.networkOut === 'ask' && backend.supportsAsk && entry.proxy) {
     spec.proxyPort = entry.proxy.port;
     const forwarder = backend.linkedNetwork ? findForwarder() : undefined;
     if (forwarder && entry.proxy.dir) spec.bridge = { dir: entry.proxy.dir, port: entry.proxy.port, forwarder };
@@ -138,28 +151,30 @@ const fail = (message: string, code = 126): number => {
 
 /** The command itself: returns its exit code. */
 export async function run(args: string[]): Promise<number> {
-  if (args[0] === "-h" || args[0] === "--help") {
+  if (args[0] === '-h' || args[0] === '--help') {
     process.stdout.write(`${USAGE}\n`);
     return 0;
   }
-  if (process.env.OPENCODE_SANDBOX) return fail("already inside a sandbox");
+  if (process.env.OPENCODE_SANDBOX) return fail('already inside a sandbox');
   const backend = backendFor(process.platform);
   if (!backend) return fail(`no sandbox for ${process.platform}`);
   const cwd = process.cwd();
   const entry = pickProject(cwd, readExternal());
   if (!entry) {
-    return fail(`no running OpenCode has the sandbox on for ${cwd}. Turn it on in OpenCode (the cube in the prompt footer) first.`);
+    return fail(
+      `no running OpenCode has the sandbox on for ${cwd}. Turn it on in OpenCode (the cube in the prompt footer) first.`,
+    );
   }
   const problem = backend.probe();
   if (problem) return fail(`the sandbox can't start: ${problem}`);
 
   const { command, env } = invocation({ parsed: parseArgs(args), cwd, processEnv: process.env, backend, entry });
-  const child = spawn("/bin/sh", ["-c", command], { stdio: "inherit", env, cwd });
+  const child = spawn('/bin/sh', ['-c', command], { stdio: 'inherit', env, cwd });
   // Ctrl-C reaches the command through the terminal; this process has to outlive it to report its exit code.
-  process.on("SIGINT", () => {});
-  for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
+  process.on('SIGINT', () => {});
+  for (const signal of ['SIGTERM', 'SIGHUP'] as const) process.on(signal, () => child.kill(signal));
   return new Promise<number>((done) => {
-    child.on("error", (error) => done(fail(error.message)));
-    child.on("close", (code, signal) => done(code ?? 128 + (signal ? constants.signals[signal] ?? 0 : 0)));
+    child.on('error', (error) => done(fail(error.message)));
+    child.on('close', (code, signal) => done(code ?? 128 + (signal ? (constants.signals[signal] ?? 0) : 0)));
   });
 }

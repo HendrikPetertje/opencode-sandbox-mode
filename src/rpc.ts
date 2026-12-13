@@ -1,6 +1,6 @@
-import { Rpc } from "@opencode/plugin/rpc";
+import { Rpc } from '@opencode/plugin/rpc';
 
-const object = { type: "object" } as const;
+const object = { type: 'object' } as const;
 
 /**
  * The TUI has no access to the server's options, proxy or hooks, so it reads
@@ -8,7 +8,7 @@ const object = { type: "object" } as const;
  * `ask` opens the network popup, `failed` and `halted` show a notification.
  */
 export const SandboxMode = Rpc.define({
-  id: "sandbox-mode",
+  id: 'sandbox-mode',
   methods: {
     state: { input: object, output: object },
     toggle: { input: object, output: object },
@@ -32,3 +32,6 @@ export const SandboxMode = Rpc.define({
     halted: { schema: object },
   },
 });
+
+/** The names of the RPC methods. */
+export type RpcMethod = keyof (typeof SandboxMode)['methods'];

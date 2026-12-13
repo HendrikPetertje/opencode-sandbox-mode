@@ -1,0 +1,88 @@
+name: Publish
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+
+permissions: {}
+
+jobs:
+  verify-signature:
+    name: Verify signed tag on main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify tag, commit and version
+        id: check
+        env:
+          TAG: ${{ github.ref_name }}
+          # Repository variables (Settings > Secrets and variables > Actions > Variables), not files in the
+          # repo, so a push cannot swap the key.
+          GPG_PUBLIC_KEY: ${{ vars.RELEASE_GPG_PUBLIC_KEY }}
+          GPG_FINGERPRINT: ${{ vars.RELEASE_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          [ -n "$GPG_PUBLIC_KEY" ] && [ -n "$GPG_FINGERPRINT" ] || { echo "signing key variables are not set"; exit 1; }
+
+          # Re-fetch so the annotated tag object is kept (checkout may flatten it).
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" "+refs/heads/main:refs/remotes/origin/main"
+          [ "$(git cat-file -t "refs/tags/$TAG")" = "tag" ] || { echo "$TAG is not an annotated tag"; exit 1; }
+
+          export GNUPGHOME="$(mktemp -d)"
+          printf '%s\n' "$GPG_PUBLIC_KEY" | gpg --batch --import
+          want="$(printf '%s' "$GPG_FINGERPRINT" | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
+
+          # --raw VALIDSIG ends with the primary key fingerprint, so subkey signatures are matched too.
+          signer() { grep '^\[GNUPG:\] VALIDSIG ' | awk '{print $NF}'; }
+          tag_signer="$(git verify-tag --raw "$TAG" 2>&1 | signer)"
+          commit_signer="$(git verify-commit --raw "$TAG^{commit}" 2>&1 | signer)"
+          [ "$tag_signer" = "$want" ] || { echo "tag not signed by the release key"; exit 1; }
+          [ "$commit_signer" = "$want" ] || { echo "commit not signed by the release key"; exit 1; }
+
+          sha="$(git rev-parse "$TAG^{commit}")"
+          git merge-base --is-ancestor "$sha" origin/main || { echo "tagged commit is not on main"; exit 1; }
+
+          version="$(git show "$sha:package.json" | jq -r .version)"
+          [ "v$version" = "$TAG" ] || { echo "package.json version $version does not match $TAG"; exit 1; }
+
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  publish:
+    name: Publish to npm
+    needs: verify-signature
+    runs-on: ubuntu-latest
+    # Required reviewers on this environment give the manual approval step.
+    environment: npm-publish
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC), no stored token
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify-signature.outputs.sha }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # npm stage publish needs npm >= 11.15.0
+      - run: npm install -g npm@^11.15.0
+
+      - run: bun install --ignore-scripts
+      - run: bun run verify
+
+      # Stages the package; it only goes live after you approve it with 2FA on npmjs.com
+      - run: npm stage publish

@@ -2,18 +2,18 @@
  * Everything about `oc-sandbox` that is a name, a text or a knob lives here, so the TUI, the CLI and the tests read
  * it from one place. (The shell function in oc-sandbox.sh has to carry the same command name.)
  */
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-export const COMMAND = "oc-sandbox";
+export const COMMAND = 'oc-sandbox';
 /** What the settings row shows, and what Enter copies (without the placeholder). */
 export const PREFIX = `${COMMAND} -- `;
 export const PREFIX_PLACEHOLDER = `${PREFIX}<cmd>`;
 /** The label the network popup shows for connections of your own commands (`oc-sandbox`, and `!` in OpenCode). */
 export const ASK_LABEL = `your own command`;
 
-export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "oc-sandbox.sh");
+export const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'oc-sandbox.sh');
 
 export const USAGE = `usage: ${COMMAND} [--] [NAME=value ...] [command [args...]]
 
@@ -30,11 +30,11 @@ export function sourceLine(script = SCRIPT, home = homedir()): string {
 export const guide = (): string =>
   [
     `Enter copies "${PREFIX}". Run your own commands in this project's sandbox from any terminal, with the same network settings: new hosts ask here.`,
-    "",
-    "Install once: add this line to ~/.zshrc or ~/.bashrc, then open a new terminal:",
+    '',
+    'Install once: add this line to ~/.zshrc or ~/.bashrc, then open a new terminal:',
     `  ${sourceLine()}`,
-    "",
-    "Your environment is passed on as the project's \"Forward ENV variables\" setting says (off: a baseline only). Pass variables on the command line:",
+    '',
+    'Your environment is passed on as the project\'s "Forward ENV variables" setting says (off: a baseline only). Pass variables on the command line:',
     `  ${PREFIX}MY_VAR=foo pnpm test`,
-    "Without a command you get a shell in the sandbox. Needs bun or node 24+.",
-  ].join("\n");
+    'Without a command you get a shell in the sandbox. Needs bun or node 24+.',
+  ].join('\n');

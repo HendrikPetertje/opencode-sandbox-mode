@@ -31,6 +31,17 @@ is also a place for you to work in, not only for the agent.
 
 ## Installation
 
+Pick one of the two ways, then register it as described below and restart OpenCode.
+
+### From npm
+
+The package is published as [`@hendrikpeter/opencode-sandboxmode`](https://www.npmjs.com/package/@hendrikpeter/opencode-sandboxmode)
+and ships with the desktop part already built. OpenCode installs npm plugins natively: list the package in the
+`plugins` field of `opencode.jsonc` (see below). To pin a version, use `@hendrikpeter/opencode-sandboxmode@x.y.z` as the
+package name.
+
+### From git (clone or submodule)
+
 ```bash
 cd ~/.config/opencode
 git submodule add https://github.com/HendrikPetertje/opencode-sandbox-mode.git configured-plugins/sandbox-mode
@@ -38,15 +49,17 @@ git submodule add https://github.com/HendrikPetertje/opencode-sandbox-mode.git c
 git clone https://github.com/HendrikPetertje/opencode-sandbox-mode.git configured-plugins/sandbox-mode
 ```
 
-Don't put it in `plugins/`: OpenCode auto-loads every directory there **without options**. There is no build step;
-OpenCode loads the TypeScript directly. Run the tests with `bun test` in the plugin folder.
+Don't put it in `plugins/`: OpenCode auto-loads every directory there **without options**. OpenCode loads the
+TypeScript of the server and terminal parts directly, so they need no build; only the desktop part does (see
+[Desktop app](#desktop-app)). Run the tests with `bun test` in the plugin folder.
 
 Register it in `opencode.jsonc`. Every option is optional:
 
 ```jsonc
 "plugins": [
   {
-    "package": "./configured-plugins/sandbox-mode",
+    // from git: "./configured-plugins/sandbox-mode"
+    "package": "@hendrikpeter/opencode-sandboxmode",
     "options": {
       "networkOut": "ask"
     }
@@ -92,17 +105,15 @@ edit and confirm dialogs open on top of it. `<leader>o` (the `keybind` option; l
 `/sandbox` open it. With network out on `ask`, a new host opens a dialog (allow / reject once, always allow / block,
 keys `a r w b`, with a countdown) for the session on screen, plus a system notification.
 
-Build it once (the bundle is not committed, `dist/` is ignored), without installing anything in the plugin folder:
+From npm the bundle is included. From git, build it once (the bundle is not committed, `dist/` is ignored):
 
 ```bash
 cd ~/.config/opencode/configured-plugins/sandbox-mode
-podman run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out docker.io/library/node:24 sh -c \
-  'mkdir /app && cd /app && cp -r /src/* . && npm i --silent @opencode/plugin@latest vite@7 vite-plugin-solid@2 solid-js@1.9 effect \
-   && npx vite build && cp dist/gui-experimental.cjs /out/'
+bun install && bun run build
 ```
 
 Then restart OpenCode once so its background service offers the desktop part (check `opencode api get /api/plugin`:
-the plugin lists `"gui": true`). Rebuild after changing `gui.tsx`; the open windows reload by themselves.
+the plugin lists `"gui": true`). Rebuild after changing the desktop part (`gui.tsx`, `src/gui`); the open windows reload by themselves.
 
 ## Documentation
 

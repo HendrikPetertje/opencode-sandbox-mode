@@ -14,45 +14,68 @@ runs the agent's `shell` tool inside an OS sandbox: Seatbelt (`sandbox-exec`)
 on macOS, bubblewrap (`bwrap`) on Linux. Opt-in per project. Three halves from one
 package (`package.json` `exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`, `./gui-experimental` -> `dist/gui-experimental.cjs`, built from `gui.tsx`):
 
-- **Server half** (`index.ts`): wraps shell commands (`shell.hook("create.before")`),
+- **Server half** (`index.ts` + `src/server`): wraps shell commands (`shell.hook("create.before")`),
   runs one network proxy per session for "ask" mode, checks `webfetch` hosts,
   keeps OpenCode's config read-only (the config lock), optionally wraps local MCP
   servers (`sandboxMcp`), stores settings, serves the RPC.
-- **TUI half** (`tui.tsx`): footer cube icon, settings modal with list editors,
+- **TUI half** (`tui.tsx` + `src/tui`): footer cube icon, settings modal with list editors,
   the "ask" popup, notifications. It has **no access to server options or
   state** and talks to the server only through the RPC in `src/rpc.ts`.
-- **GUI half** (`gui.tsx`, OpenCode Desktop): header/titlebar cube and the settings dialog. See "Desktop GUI half".
+- **GUI half** (`gui.tsx` + `src/gui`, OpenCode Desktop): header/titlebar cube and the settings dialog. See "Desktop GUI half".
 
 Registered in `~/.config/opencode/opencode.jsonc` as
 `{ "package": "./configured-plugins/sandbox-mode", "options": { ... } }`, before
 auto-mode (plugin order = footer icon order). It lives in `configured-plugins/`,
 not `plugins/`: OpenCode auto-loads every directory under `plugins/` **without
 options**. It's a git submodule (`HendrikPetertje/opencode-sandbox-mode`); the
-user commits and pushes himself (GPG signing), agents never commit.
+user commits and pushes himself (GPG signing), agents never commit. It is also published to npm as
+`@hendrikpeter/opencode-sandboxmode` (see "Releasing").
+
+## Local development
+
+`bun install` once (dev copies of the host-provided packages `@opencode/plugin`, `@opencode/theme`, `@opentui/*` and
+`solid-js` are installed for type checks and the build; at runtime the host provides them, so they are
+`peerDependencies`). Then:
+
+| Command | What it does |
+|---|---|
+| `bun test` | unit tests (`src/tests/*.test.ts`, `src/oc-sandbox-shell-exec/index.test.ts`) |
+| `bun run typecheck` | `tsc` twice: `tsconfig.json` (server, shared, utils, TUI; OpenTUI's JSX) and `tsconfig.gui.json` (GUI; Solid DOM JSX) |
+| `bun run check` / `lint` / `format` | Biome (`biome.json`: spaces, single quotes, lineWidth 120; markdown is left alone). `noExplicitAny` and `noNonNullAssertion` are **errors**: type unknowns with `unknown` and the helpers in `src/shared/values.ts` (`field`, `isRecord`, `oneOf`, `stringList`); a `!` is only allowed with a `biome-ignore` comment that says why it can't be null (tests use `defined()` from `src/tests/helpers.ts`). `format` writes |
+| `bun run build` | `vite build` -> `dist/gui-experimental.cjs` (git-ignored; rebuild after a clone and after any GUI change) |
+| `bun run check:deps` | every package the source imports is a peerDependency, and the GUI bundle only requires those |
+| `bun run verify` | typecheck + check + test + build + check:deps; run before committing |
+
+Two JSX runtimes live in one package, so a file belongs to exactly one half: `src/tui` imports `@opentui/*`,
+`src/gui` imports `solid-js` DOM and `@opencode/plugin/gui`. `src/shared` must stay free of Node APIs (the GUI bundle
+imports it); Node code goes in `src/utils` or `src/server`.
 
 ## File map
 
-| File | Role | Imports from |
-|---|---|---|
-| `index.ts` | Server plugin: shared state, sessions and runtimes, the `decide` network pipeline, proxies, RPC handlers, hooks, idle sweep, `sandbox.log`. | everything in `src/` |
-| `tui.tsx` | TUI plugin: `FooterIcon`, `Modal` (settings, list and all-sandboxes views), `AskPopup`, event listeners, tab-close tracking, keymaps, colours. | `src/rpc.ts`, `src/options.ts` (types), `src/patterns.ts` (`isValid`), `src/sandboxes.ts` (type `SandboxInfo`). No Node/filesystem access: folders are opened and `tui.log` is written by the server through RPC. |
-| `src/options.ts` | `parseOptions` (plugin options -> `Options`; `defaults` are the settings for projects not seen yet), `ProjectSettings`, `SETTING_ROWS` (modal rows incl. list rows `list:<scope>:<kind>` and the action row `openState`), `adjust` (h/l/space), `linkNetwork` (Linux: in follows out), `DEFAULT_CREDENTIALS`, `resolveOptions` (reads the jsonc file named by the `extends` option; its keys win over the inline ones; `stripJsonc`), `lockConfig` (a setting that is never stored), `mcpProjectWrite`, `fillSettings` (defaults for keys a cached older state lacks), `homeLinks`, `sandboxMcp` entries (`{ name, args }`). | `paths.ts` |
-| `src/state.ts` | `homeDir`, `mcpDirsOf`, `hasProjectFiles` and `removeProjectFiles` (home + MCP folders + `projects/<hash>.json` for one project; symlinks are removed, not followed). Sync JSON files: `projects/<hash>.json` (`{ directory, settings, lists }`) and `global.json` (`{ allow, deny }`). Atomic writes (tmp + rename). | `paths.ts` |
-| `src/patterns.ts` | Allow/block entries are **regexes on `host:port`**, case-insensitive, compiled once (`compile` cache). `judge`: block wins, then allow, else `ask`. `exact(target)` = escaped `^host:port$` (what the popup saves). | - |
-| `src/proxy.ts` | Forward proxy on `127.0.0.1:<random>` (plus an optional unix socket): HTTP `CONNECT`, plain HTTP with absolute URLs (rewritten to origin form, `Connection: close`), SOCKS5 CONNECT. Calls `decide(target)` per connection before connecting. | - |
-| `src/backend.ts` | `Backend` per OS: `probe()` (does the sandbox start?), `wrap(spec)` (the command string), `supportsAsk`, `linkedNetwork`. `seatbeltProfile` builds the SBPL profile; `bwrapArgs` the bwrap flags. | `bridge.ts`, `paths.ts` |
-| `src/bridge.ts` | Linux ask mode: forwarder source (python3, else node), `findForwarder`, `prepareBridge`, `bridgePrelude` (shell snippet that starts the forwarder, waits for a ready file, then `exec "$0" -c "$1"`). | - |
-| `src/paths.ts` | `stateDir()` (respects `XDG_STATE_HOME`), `projectHash`, `expandHome`, `real` (resolves symlinks of the nearest existing parent; Seatbelt needs `/private/var`, not `/var`), `isInside`, `configDir`, `lockedPaths` (what the config lock protects), `linkIntoHome` (symlinks `homeLinks` into the sandbox home). | - |
-| `src/rpc.ts` | `Rpc.define`: methods `state`, `toggle`, `setSetting`, `listAdd`, `listEdit`, `listRemove`, `listPromote`, `answer`, `release`, `removeFiles` (this project), `sandboxes` (list all), `removeSandbox` (by hash; refuses live ones); events `changed`, `ask`, `failed`, `halted`. Loose `{type:"object"}` schemas. | `@opencode/plugin/rpc` |
-| `src/sandboxes.ts` | All sandboxes on the machine: per-process heartbeat files (`live/<pid>.json`: pid, time, projects with the sandbox on; `writeLive`, `readLive` drops dead or stale ones), `listSandboxes` (from `projects/*.json` and `homes/*`; `SandboxInfo`: exists, enabled, here/elsewhere/live, counts), `countSandboxes`. Used by the `sandboxes` and `removeSandbox` RPCs and the list view in the modal. | `paths.ts`, `state.ts` |
-| `src/mcp.ts` | Wraps local MCP servers: `matchesName` (`*` globs), `sandboxServer` (backend `wrapArgv` around the server's argv, HOME = `state/mcp/<name>/<project hash>`, cwd = HOME, or the project with `mcpProjectWrite` (then the project is the writable folder, `protectHooks` is on and the lock still covers `.opencode` and `opencode.json(c)`), proxy env incl. `NODE_USE_ENV_PROXY=1`, `args` appended), `proxyEnv` (also used for shell commands). Network is `ask` through the project's proxy, or `closed` without a proxy port. | `backend.ts`, `paths.ts` |
-| `src/oc-sandbox-shell-exec/` | **Everything for `oc-sandbox`** (commands you run from your own terminal). `config.ts`: all names, texts and knobs (command name, prefix, env allowlist, usage, install line, the guide the modal shows); the TUI and server read them from here. `index.ts`: `ExternalProject` (what a heartbeat publishes per project), `readExternal`, `parseArgs`, `pickProject`, `invocation` (spec + clean env), `run` (the command). `cli.ts`: entry (`run` + exit code). `oc-sandbox.sh`: the sourced shell function (bun, else node 24). Its tests: `index.test.ts`. The server side (per-project proxy, `decideExternal`, the `external` part of the heartbeat) is in `index.ts`. | `backend.ts`, `bridge.ts`, `mcp.ts` (`proxyEnv`), `options.ts`, `paths.ts`, `sandboxes.ts`, `state.ts` |
-| `src/env.ts` | "Forward ENV variables" and `PATH`: `BASE_ENV` (the baseline), `NEVER_ENV` (`OPENCODE_*`), `isValidEnvPattern`, `envMatches` (`*` at the start/end, case-sensitive), `forwardedEnv(source, { mode, allow, deny, always })`, and `filterPath(PATH, { drop, prepend, append }, { sandbox, real })` for the global `pathDrop`/`pathPrepend`/`pathAppend` options (drop patterns: `*` anywhere, `~` = real home; prepend/append: `~` = sandbox home; deduplicated; runs after `forwardedEnv`, and an explicit `PATH=` on the `oc-sandbox` line skips it). Used by the shell hook and by `oc-sandbox` (the heartbeat's `external.path`). Off = baseline + global `forwardEnv`; allow adds matches; deny = everything except matches (baseline stays, so a blacklist wins over the global list but not over the baseline). | - |
-| `src/project-tracked.ts` | Project-tracked mode: paths (`.opencode-sandbox/`, `sandbox.settings.json`, `homeDir/`), `readShared` (sanitizes: known keys and valid values only), `writeShared` (atomic, also makes `homeDir`), `sharedMtime`. `LOCAL_ONLY` keys (`enabled`, `lockConfig`, `storage`) never go in the file. | `env.ts`, `options.ts` |
-| `src/home-sync.ts` | `syncHomeDir` / `syncProjectHome`: copies `homeDir` files into the sandbox home one way. Manifest (`homes/<hash>.sync.json`, outside the home) holds `size:mtime` of what was copied; a file is copied when missing or when its source signature changed. Never follows symlinks (source symlinks are skipped; a symlink in the home is replaced at a file's place, and a symlinked folder makes the file skip), because it runs outside the sandbox. | `state.ts`, `project-tracked.ts` |
-| `src/config-skill.ts` | The `sandbox-project-config` skill: `loadConfigSkill` parses `skills/sandbox-project-config/SKILL.md` (frontmatter `name`/`description`, body = content; `path` is the file). `index.ts` registers it with `ctx.skill.transform` only while the sandbox is **off** for this copy's location (`project(fallbackDir())`), removes it when on, and `toggle` calls `reloadSkills` on every live copy (each location has its own skill list, like MCP). The test checks that the skill text still names every shared setting, value and option, and that its JSON example is valid, so changing those means updating the skill. | `project-tracked.ts` |
-| `src/logs.ts` | `appendLog` (used by `log()` in `index.ts` and `tuiLog` in `tui.tsx`): one current file per log, rotated when a line of a new day is written (the old file becomes `<name>.YYYY-MM-DD.log`, named after its last write; an already existing dated file is never overwritten), then `cleanLogs` deletes the plugin's own dated files that are `logRetentionDays` or more days old (7 keeps today plus 6 days; 0 keeps all). The day each file was last checked is cached, so a line costs one comparison. | `paths.ts` |
-| `src/sandbox.test.ts` | `bun test`: patterns, options, profiles, proxy (CONNECT, SOCKS5), a live Seatbelt run on macOS. | pure modules |
+Entries stay in the package root because `package.json` `exports` and `vite.config.ts` point at them.
+
+| Path | Role |
+|---|---|
+| `index.ts` | Server entry. Creates the `Server`, registers the controllers in order, returns the dispose. No logic. |
+| `tui.tsx` | TUI entry: `Plugin.define({ id, setup: setupApp })`. |
+| `gui.tsx` | GUI entry: `Plugin.define({ ...declarations, setup: setupApp })`. `vite.config.ts` bundles it. |
+| `src/rpc.ts` | `Rpc.define`: methods `state`, `toggle`, `setSetting`, `listAdd`, `listEdit`, `listRemove`, `listPromote`, `answer`, `release`, `removeFiles`, `sandboxes`, `removeSandbox`, `openFolder`, `log`; events `changed`, `ask`, `failed`, `halted`. Loose `{type:"object"}` schemas. The only thing the halves share besides `src/shared`. |
+| `src/shared/` | Used by the server and the windows; pure, no Node APIs. `patterns.ts` (allow/block entries are **regexes on `host:port`**, case-insensitive; `judge`: block wins, then allow, else `ask`; `exact(target)` is what the popup saves), `env.ts` (the "Forward ENV variables" rules: `BASE_ENV`, `NEVER_ENV` (`OPENCODE_*`), `isValidEnvPattern`, `envMatches`, `forwardedEnv`, and the `PATH` rules: `PathRules`, `isValidPathEntry`, `sanitizePathLists`, `mergePathRules`), `options.ts` (`parseOptions`, `ProjectSettings`, `SETTING_ROWS`, `adjust`, `linkNetwork`, `fillSettings`, `DEFAULT_CREDENTIALS`, `DEFAULT_RETENTION_DAYS`), `payload.ts` (the `state` RPC payload as the windows see it: `Payload`, `Lists`, `AskInfo`, `SandboxInfo`, the answer `Choice`s), `view.ts` (`ListView`, `listKey`, `listTitle`, `list0`, `VALUE_TONE`, `DOUBLE_TAP_MS`, `errorText`). |
+| `src/utils/` | Node helpers: `paths.ts` (`stateDir()` respects `XDG_STATE_HOME`, `projectHash`, `expandHome`, `real` (resolves symlinks of the nearest existing parent; Seatbelt needs `/private/var`, not `/var`), `isInside`, `configDir`, `lockedPaths`, `linkIntoHome`), `logs.ts` (`log` / `logError` for `sandbox.log`; `appendLog`: one current file per log, rotated when a line of a new day is written (`<name>.YYYY-MM-DD.log`), then `cleanLogs` deletes the plugin's own dated files that are `logRetentionDays` or more old; `GLOBAL_KEY`), `path-filter.ts` (`filterPath`: `pathDrop` / `pathPrepend` / `pathAppend` applied to `PATH`), `timeout.ts`, `json.ts`, `open-folder.ts`. |
+| `src/server/config.ts` | `resolveOptions` (reads the jsonc file named by the `extends` option; its keys win over the inline ones) and `stripJsonc`. |
+| `src/server/config-skill.ts` | The `sandbox-project-config` skill: `loadConfigSkill` parses `skills/sandbox-project-config/SKILL.md` (frontmatter `name`/`description`, body = content). Registered only while the sandbox is **off** for this copy's location; `toggle` reloads the skills of every live copy. A test checks that the skill still names every shared setting, value and option, so changing those means updating the skill. |
+| `src/server/types.ts`, `context.ts` | `Shared` (all state on `globalThis`), `Core`, `Copy`, `Ask`, `Runtime`; `createServer(ctx)` builds the `Server` (the core plus the repositories) that every service and controller receives. |
+| `src/server/sandbox/` | Talks to the OS, no decisions. `backend.ts` (`Backend` per OS: `probe()`, `wrap(spec)`, `supportsAsk`, `linkedNetwork`; `seatbeltProfile`, `bwrapArgs`), `bridge.ts` (Linux ask mode: forwarder source, `findForwarder`, `prepareBridge`, `bridgePrelude`), `proxy.ts` (`startProxy`: forward proxy on `127.0.0.1:<random>` plus an optional unix socket; HTTP `CONNECT`, plain HTTP, SOCKS5; calls `decide(target)` per connection; type `SandboxProxy`), `mcp.ts` (`matchesName`, `sandboxServer`, `proxyEnv`), `home-sync.ts` (`syncHomeDir` / `syncProjectHome`: copies `homeDir` files into the sandbox home one way, with a manifest of `size:mtime`; never follows symlinks, because it runs outside the sandbox). |
+| `src/server/repositories/` | State and files. `process-state.ts` (the `globalThis` object), `projects.ts` (`project()`, `globalLists`, `save`, `locked`, `allLists`, sets `shared.isSandboxed`), `sessions.ts` (`info`, `dir`, `dirOf`: a session's project and root), `runtimes.ts` (`runtime`, `release`), `proxies.ts` (the session, `oc-sandbox` and MCP proxies and their Linux bridge folders), `state.ts` (JSON files: `projects/<hash>.json`, `global.json`, homes, MCP folders; atomic writes; `removeProjectFiles`), `project-tracked.ts` (`.opencode-sandbox/`: `readShared` sanitizes, `writeShared`; `LOCAL_ONLY` keys never go in the file), `sandboxes.ts` (heartbeat files `live/<pid>.json`, `listSandboxes`, `countSandboxes`). |
+| `src/server/services/` | Decisions. `network.ts` (`decide`, `decideMcp`, `decideExternal`), `asks.ts` (`answerAsk`, `askPayload`), `owners.ts` (`shellOwner`, `projectSession`, `mcpOwner`), `shell.ts` (`wrapShell`: the `create.before` rewrite), `config-lock.ts`, `webfetch.ts`, `tool-calls.ts` (`execute.before/after` bookkeeping and the start check), `settings.ts` (`toggle`, `setSetting`), `lists.ts`, `files.ts` (`removeFiles`, sandbox list/removal, `openFolder`), `state-payload.ts`, `heartbeat.ts` (`beat`), `mcp.ts`, `skill.ts`, `reload.ts`, `probe.ts`, `sweep.ts`. |
+| `src/server/controllers/` | Entry points; parse input, call a service. `rpc.ts` (registers the RPC and this copy in `shared.copies`), `tool-hooks.ts` (`execute.before/after`, shell `create.before`), `permission-hooks.ts` (config lock, webfetch), `transforms.ts` (skill, MCP), `timers.ts` (idle sweep, heartbeat, exit hook). |
+| `src/oc-sandbox-shell-exec/` | **Everything for `oc-sandbox`** (commands you run from your own terminal). It stays at this path because users `source` its `oc-sandbox.sh` from their shell profile. `config.ts`: all names, texts and knobs (command name, prefix, env allowlist, usage, install line, the guide the modal shows). `index.ts`: `ExternalProject` (what a heartbeat publishes per project), `readExternal`, `parseArgs`, `pickProject`, `invocation`, `run`. `cli.ts`: entry. `oc-sandbox.sh`: the sourced shell function (bun, else node 24). Tests: `index.test.ts`. The server side (per-project proxy, `decideExternal`, the `external` part of the heartbeat) is in `services/network.ts` and `services/heartbeat.ts`. |
+| `src/tui/` | `app.tsx` (registers the footer slot and the open command, event listeners, ticker, tab release), `state.ts` (store, RPC glue, `changed` events), `asks.tsx` (the ask popup queue), `actions.ts` (dialog flows: copy command, wipe, remove files, prompt), `theme.ts` (icons, palette, sizes), `components/` (`Modal`, `SettingsView`, `ListEditor`, `SandboxesView`, `AskPopup`, `FooterIcon`). No Node/filesystem access: folders are opened and `tui.log` is written by the server through RPC. |
+| `src/gui/` | `app.tsx` (registrations), `state.ts`, `asks.tsx`, `theme.ts`, `declarations.ts` (icons, the `Ctx` type), `leader.ts` (leader-key shortcuts on the document), `icons/`, `components/` (`Modal`, `keys.ts`, `SettingsView`, `ListEditor`, `SandboxesView`, `AskDialog`). |
+| `src/tests/`, `src/**/*.test.ts` | `bun test`: patterns, options, profiles, proxy (CONNECT, SOCKS5), env and `PATH` rules, logs, project-tracked mode, the skill, a live Seatbelt run on macOS. No OpenCode imports. |
+
+Dependency direction: entries -> controllers / `app.tsx` -> services / components -> repositories / state -> `sandbox`,
+`utils`, `shared`. `shared` imports nothing above it; the server never imports `tui` or `gui`, and they never import it.
 
 ## Desktop GUI half (`gui.tsx`)
 
@@ -60,7 +83,7 @@ Experimental desktop API (`./gui-experimental`, https://opencode.ai/docs/build/p
 auto-mode (see its OUTLINE: build, loading gotchas, layout rules). Only the cube and the modal are ported.
 
 - **Entry points:** `Slot` `session.header` (icon button, cube / crossed cube, `pressed` while on), `TitlebarItem` on the
-  start screen only, `Command` `/sandbox`. Icons are declared SVGs (`gui/icons/cube*.svg`, `ctx.icons`).
+  start screen only, `Command` `/sandbox`. Icons are declared SVGs (`src/gui/icons/cube*.svg`, `ctx.icons`).
 - **Modal** (`ctx.dialogs.open` + `ctx.ui.Dialog`, `x-large`): three views in one component: settings, list editor
   (`view`), all sandboxes (`sbx`). Sub-dialogs (`ctx.dialogs.prompt` / `confirm`) stack on top, so the modal is **not**
   closed and reopened like in the TUI; `subOpen` makes the document key handler ignore keys meanwhile.
@@ -150,7 +173,7 @@ permission hook (see below).
 
 ### Your own commands (`oc-sandbox`)
 
-All of it is in `src/oc-sandbox-shell-exec/` (names and texts in its `config.ts`), plus a little server code in `index.ts`:
+All of it is in `src/oc-sandbox-shell-exec/` (names and texts in its `config.ts`), plus a little server code (`services/heartbeat.ts`, `services/network.ts`):
 
 1. `beat()` (every 20 s, and after toggle and settings changes) writes the heartbeat with an `external` entry per
    enabled project: settings, the project's environment lists, the global `forwardEnv`, `credentialPaths`, `homeLinks`, and in ask mode the project's proxy (`shared.externalProxies`,
@@ -201,7 +224,7 @@ session. A new session probes again.
   (the pointer must not come from the repository). The local file is a full copy of the settings and lists at all
   times, so switching back to local needs no extra step. In project mode `saveProject` also writes
   `.opencode-sandbox/sandbox.settings.json`; `loadProject` and `refreshShared` overlay it (keeping `enabled`, `storage`,
-  `lockConfig` from the local state). `project()` in `index.ts` calls `refreshShared` on every access: one `stat`, a
+  `lockConfig` from the local state). `project()` (`repositories/projects.ts`) calls `refreshShared` on every access: one `stat`, a
   reload and a `changed` event when the mtime moved. A broken file keeps the last good settings (`sharedError`).
 - `setStorage` (state.ts): to project creates the file only when it doesn't exist (a teammate's is used as it is, and
   not rewritten); back to local saves the current settings locally. `setSetting` with key `storage` calls it.
@@ -235,8 +258,8 @@ order matters:
   project config files, `homeLinks` targets) after the project allow, then
   re-allow the sandbox HOME, which sits inside the state folder. Never stored:
   `lockConfig` is forced on at load and by `toggle`, and left out by `saveProject`.
-  File tools are denied in a `permission` `evaluate` hook (`FILE_WRITE_ACTIONS`).
-- MCP: `sandboxMcp` names go through `ctx.mcp.transform` (`src/mcp.ts`): `wrapArgv` puts the backend
+  File tools are denied in a `permission` `evaluate` hook (`services/config-lock.ts`, `FILE_WRITE_ACTIONS`).
+- MCP: `sandboxMcp` names go through `ctx.mcp.transform` (`src/server/sandbox/mcp.ts`, `services/mcp.ts`): `wrapArgv` puts the backend
   around the server's argv, HOME is `state/mcp/<name>/<project hash>`; cwd is the project with `mcpProjectWrite`. OpenCode runs MCP servers per location and the plugin
   has one copy per location, so each copy's transform wraps iff the sandbox is on for **its own** project
   (`project(fallbackDir())`); `toggle` calls `reloadMcp`, which reloads every live copy, so servers get the wrapped or
@@ -300,7 +323,7 @@ different copy, and old copies stay alive until disposed.
   timers call `latest()` = the newest entry in `shared.copies` (`{ emit,
   interrupt, decide, decideMcp, reloadMcp }`), registered at setup and removed on dispose. A stale
   closure once made "allow" in the popup do nothing.
-- Read options through `shared.options ?? options` in long-lived paths.
+- Read options through `config()` (`shared.options ?? options`) in long-lived paths.
 - Restart OpenCode after larger changes; a running server keeps old shared
   objects (and old `asks`) across reloads.
 - Every setup resets `lockConfig` to on for the projects already cached on `shared` (a hot reload keeps them), so the
@@ -388,8 +411,8 @@ The plugins never import each other; they meet on `globalThis`:
 
 - **Fail closed** for commands we meant to sandbox but couldn't wrap; **fail
   visible** (notification, delay, red icon) when the sandbox can't start at all.
-- **Pure modules + thin glue**: logic in `src/*` without OpenCode imports,
-  tested in `src/sandbox.test.ts`.
+- **Pure modules + thin glue**: logic in `src/shared`, `src/utils` and `src/server/sandbox` without OpenCode imports,
+  tested in `src/tests`; controllers stay thin and entries have no logic.
 - **Survive hot reloads**: see above; give new state fields `??=` defaults.
 - **Never shadow Solid imports** (`on` is imported as `track`).
 - **No `find`** in any tooling or docs examples (user rule); use `fd`/`rg`.
@@ -397,19 +420,14 @@ The plugins never import each other; they meet on `globalThis`:
 ## Testing
 
 ```sh
-bun test                                  # in the plugin folder, on the host (the Seatbelt test needs macOS)
-bun build --no-bundle index.ts >/dev/null # syntax check only; same for tui.tsx
-sh scripts/typecheck.sh                   # the type check (also: bun run typecheck)
+bun run verify   # typecheck + Biome + tests + build + dependency check (the Seatbelt test needs macOS)
 ```
 
-**Type check.** OpenCode loads the TypeScript directly and Bun doesn't check types, so `scripts/typecheck.sh` is the only
-type check. It runs `tsc -p tsconfig.json` in a throwaway podman container (`docker.io/library/node:24`; nothing is
-installed on the host or in the plugin folder): it copies the plugin without `.git` and `node_modules`, installs
-`@opencode/plugin@2.3.2` (override with `OPENCODE_PLUGIN`), `@opentui/core`, `@opentui/solid`, `solid-js@1.9` (**1.9**, not
-2.x, as in auto-mode's OUTLINE), `typescript`, `@types/node` and `@types/bun` (for `bun:test`), and checks `index.ts`,
-`tui.tsx` and `src/**` (tests included) with `strict`, `jsxImportSource: "@opentui/solid"` and
-`allowImportingTsExtensions`. It takes about 25 seconds and prints `typecheck: ok`. Run it after changing types or the
-RPC payloads: the TUI reads server payloads through its own `Payload` type, which nothing else keeps in step.
+OpenCode loads the TypeScript directly and Bun doesn't check types, so `bun run typecheck` (`tsc`, twice, see Local
+development) is the only type check. Run it after changing types or the RPC payloads: the windows read server payloads
+through the shared `Payload` type, which nothing else keeps in step with `services/state-payload.ts`.
+
+Never test by calling the `openFolder` RPC for real: it runs `open` and pops up Finder windows.
 
 Linux: run in a throwaway privileged container (unprivileged nested
 namespaces fail with `RTM_NEWADDR`), install bubblewrap, mount the plugin
@@ -418,6 +436,20 @@ strips TypeScript; use `.mjs` test scripts without type syntax). The user's
 `localhost/opc-image` image has python3 and node; don't change or remove it.
 Its podman VM clock is skewed: apt needs
 `-o Acquire::Check-Valid-Until=false -o Acquire::Check-Date=false`.
+
+## Releasing
+
+Published as `@hendrikpeter/opencode-sandboxmode` on npm (`package.json` `files` is an allowlist: entries, `src` without
+tests, `skills/`, `dist/`, `OUTLINE.md`). Releases are signed git tags:
+
+1. `scripts/release.sh <patch|minor|major>` (on `main`, clean, in sync): runs `bun run verify`, bumps `package.json`,
+   makes a GPG-signed commit and tag `vX.Y.Z`. It never pushes.
+2. `git push --atomic origin main vX.Y.Z` starts `.github/workflows/publish.yml`. Job 1 checks that the tag and its
+   commit are signed by the key in the repository variables `RELEASE_GPG_FINGERPRINT` / `RELEASE_GPG_PUBLIC_KEY`, that
+   the commit is on `main` and that the version matches the tag. Job 2 (environment `npm-publish`, needs your
+   approval) builds and runs `npm stage publish` through npm trusted publishing (OIDC, no token); the staged package
+   is approved with 2FA on npmjs.com.
+3. Bump the submodule pointer in the opencode config repo.
 
 ## Known gaps and ideas
 
