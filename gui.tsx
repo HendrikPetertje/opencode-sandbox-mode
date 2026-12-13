@@ -37,7 +37,25 @@ interface Payload {
   sandboxCount?: number;
   stateDir?: string;
   command?: { name: string; prefix: string; placeholder: string; guide: string };
+  asks?: AskInfo[];
 }
+
+interface AskInfo {
+  id: string;
+  sessionID?: string;
+  directory: string;
+  target: string;
+  command?: string;
+  deadline: number;
+  quiet?: boolean;
+}
+
+const ASK_CHOICES = [
+  { choice: "allow", key: "a", label: "Allow once", variant: "contrast" },
+  { choice: "reject", key: "r", label: "Reject once", variant: "neutral" },
+  { choice: "whitelist", key: "w", label: "Always allow", variant: "ghost" },
+  { choice: "blacklist", key: "b", label: "Always block", variant: "danger" },
+] as const;
 
 type ListView = { scope: "project" | "global" | "env" | "path"; kind: "allow" | "deny" | "prepend" | "append" | "drop" };
 
@@ -92,8 +110,125 @@ export default Plugin.define({
     const key = (session: MountedSession | undefined) => session?.id ?? "home";
 
     const apply = (session: MountedSession | undefined, payload: any) => {
-      if (payload && typeof payload === "object" && payload.settings) update((d) => void (d.states[key(session)] = payload as Payload));
+      if (!payload || typeof payload !== "object" || !payload.settings) return;
+      update((d) => void (d.states[key(session)] = payload as Payload));
+      if (session && session.id === ctx.sessions.current()?.id) syncAsks(payload as Payload);
     };
+
+    // ------------------------------------------------------------- ask dialog
+
+    // Popups follow the server: `state.asks` lists the open asks of the session's root. New ones are queued and
+    // announced, answered or timed-out ones go away (and close their dialog), also when another window answered.
+    const [asks, setAsks] = createSignal<AskInfo[]>([]);
+    const [now, setNow] = createSignal(Date.now());
+    const dismissed = new Set<string>();
+    let askOpen: { id: string; handle: { close(): void } } | undefined;
+
+    const onScreen = (sessionID: string | undefined) => {
+      const current = ctx.sessions.current();
+      return !!sessionID && !!current && (current.id === sessionID || store.states[key(current)]?.rootID === sessionID);
+    };
+    const closeAsk = (id: string) => {
+      if (askOpen?.id !== id) return;
+      const open = askOpen;
+      askOpen = undefined;
+      open.handle.close();
+    };
+    const answer = async (ask: AskInfo, choice: string) => {
+      setAsks((list) => list.filter((entry) => entry.id !== ask.id));
+      closeAsk(ask.id);
+      try {
+        const reply: any = await Promise.race([
+          rpc().answer({ id: ask.id, choice }),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("no reply from the server")), 5000)),
+        ]);
+        if (reply?.ok === false) toast(`The request for ${ask.target} was already answered or expired.`);
+      } catch (error) {
+        toast(`Couldn't send your answer for ${ask.target}: ${errorText(error)}`, "error");
+      }
+    };
+    const AskDialog = (props: { ask: AskInfo }) => {
+      const ui = ctx.ui;
+      const left = () => Math.max(0, Math.ceil((props.ask.deadline - now()) / 1000));
+      const onKey = (event: KeyboardEvent) => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        const hit = ASK_CHOICES.find((entry) => entry.key === event.key.toLowerCase());
+        if (!hit) return;
+        event.preventDefault();
+        void answer(props.ask, hit.choice);
+      };
+      document.addEventListener("keydown", onKey, true);
+      onCleanup(() => {
+        document.removeEventListener("keydown", onKey, true);
+        // Closed without an answer (escape): don't pop it up again; the server refuses it when the time is up.
+        if (askOpen?.id === props.ask.id) {
+          askOpen = undefined;
+          dismissed.add(props.ask.id);
+        }
+      });
+      return (
+        <ui.Dialog
+          size="fit"
+          title={`Allow a connection to ${props.ask.target}?`}
+          description={`${props.ask.directory} · refused in ${left()}s without an answer`}
+          footer={
+            <div style={{ display: "flex", "flex-wrap": "wrap", "justify-content": "center", gap: "8px", width: "100%" }}>
+              <For each={ASK_CHOICES}>
+                {(entry) => (
+                  <ui.Button variant={entry.variant} size="normal" onClick={() => void answer(props.ask, entry.choice)}>
+                    {`${entry.label} (${entry.key})`}
+                  </ui.Button>
+                )}
+              </For>
+            </div>
+          }
+        >
+          <div style={{ width: "min(520px, 70vw)", "max-width": "100%", "box-sizing": "border-box", overflow: "hidden" }}>
+            <Show when={props.ask.command}>
+              <code style={{ display: "block", "white-space": "pre-wrap", "overflow-wrap": "anywhere", color: COLOR.muted }}>{props.ask.command}</code>
+            </Show>
+            <div style={{ color: COLOR.muted, "margin-top": "8px" }}>
+              Always allow / block saves this exact host and port in the project list.
+            </div>
+          </div>
+        </ui.Dialog>
+      );
+    };
+    const showNextAsk = () => {
+      if (askOpen) return;
+      const next = asks().find((ask) => !dismissed.has(ask.id) && onScreen(ask.sessionID));
+      if (!next) return;
+      const handle = ctx.dialogs.open(() => <AskDialog ask={next} />);
+      askOpen = { id: next.id, handle };
+    };
+    const syncAsks = (payload: Payload) => {
+      const open = payload.asks ?? [];
+      const known = asks();
+      const fresh = open.filter((ask) => !known.some((entry) => entry.id === ask.id));
+      const gone = known.filter((entry) => entry.sessionID === payload.rootID && !open.some((ask) => ask.id === entry.id));
+      if (fresh.length > 0 || gone.length > 0) {
+        setAsks((list) => [...list.filter((entry) => !gone.some((ask) => ask.id === entry.id)), ...fresh]);
+        for (const ask of gone) {
+          dismissed.delete(ask.id);
+          closeAsk(ask.id);
+        }
+        for (const ask of fresh) {
+          const target = ctx.sessions.list().find((s) => s.id === ask.sessionID);
+          void ctx.attention.notify({
+            title: "Sandbox",
+            message: `Allow a connection to ${ask.target}?`,
+            id: ask.id,
+            ...(target ? { session: { server: target.server.id, id: target.id } } : {}),
+          });
+        }
+      }
+      showNextAsk();
+    };
+    const ticker = setInterval(() => {
+      if (asks().length === 0) return;
+      setNow(Date.now());
+      showNextAsk();
+    }, 500);
     const refresh = async (session: MountedSession | undefined) => {
       try {
         apply(session, await rpc().state({ sessionID: session?.id, directory: session?.directory }));
@@ -125,6 +260,26 @@ export default Plugin.define({
         }
       });
     } catch {}
+    const offEvents: (() => void)[] = [];
+    const listen = (name: string, handler: (data: any) => void) => {
+      try {
+        offEvents.push(rpc().events.on(name, (event: any) => handler(event?.data ?? event)));
+      } catch {}
+    };
+    listen("ask", () => void refresh(ctx.sessions.current()));
+    listen("failed", (payload) => {
+      if (payload?.sessionID && !onScreen(payload.sessionID)) return void refresh(ctx.sessions.current());
+      const message = `The sandbox can't start (${payload?.reason}). Commands run WITHOUT it in ${payload?.delaySeconds}s; press esc to stop.`;
+      ctx.toast.show({ variant: "error", title: "Sandbox", description: message, duration: 10_000 });
+      void ctx.attention.notify({ title: "Sandbox", message, variant: "error", id: `failed-${payload?.sessionID}` });
+      void refresh(ctx.sessions.current());
+    });
+    listen("halted", (payload) => {
+      if (!onScreen(payload?.sessionID)) return;
+      const message = `No answer for ${payload?.target}: the connection was refused and the agent stopped. Prompt again to retry.`;
+      ctx.toast.show({ variant: "default", title: "Sandbox", description: message, duration: 10_000 });
+      void ctx.attention.notify({ title: "Sandbox", message, variant: "error", id: `halted-${payload?.sessionID}-${payload?.target}` });
+    });
     void refresh(ctx.sessions.current());
 
     // ----------------------------------------------------------------- dialog
@@ -694,6 +849,9 @@ export default Plugin.define({
 
     return () => {
       stop?.();
+      for (const off of offEvents) off();
+      clearInterval(ticker);
+      askOpen?.handle.close();
       offKeys();
     };
   },

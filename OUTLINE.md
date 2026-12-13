@@ -75,9 +75,15 @@ auto-mode (see its OUTLINE: build, loading gotchas, layout rules). Only the cube
   open-folder uses `ctx.desktop.reveal` (falls back to copying the path), clipboard `ctx.system.copy`.
 - **Windows never touch the machine:** the RPC `openFolder` (only `state` or `tracked`, never an arbitrary path) and
   `log` exist so the TUI and the GUI follow the same access pattern: anything that needs Node runs on the server.
-- **Not ported:** the ask popup (a new host in `ask` mode times out and is refused on desktop; toasts with
-  Allow/Reject actions are the obvious fix), `failed` / `halted` notifications, releasing a runtime on tab close (the
-  2 h idle sweep does it).
+- **Ask dialog:** like the TUI's `syncAsks`, `apply` diffs `state.asks` for the current session into an `asks` signal;
+  fresh ones notify (`ctx.attention.notify`, `id` = ask id so one window notifies), `showNextAsk` opens one
+  `ctx.dialogs.open` dialog for an ask whose session (or root) is on screen, and a 500 ms ticker drives the countdown and
+  re-checks after a session switch. Gone asks close their dialog (also when another window answered). Closing with
+  escape adds the ask to `dismissed`: it isn't reopened, the server refuses it on timeout. `failed` / `halted` are toasts.
+  Layout traps: the dialog is `size="fit"` (`large` left empty space) with one content box `width: min(520px, 70vw)`,
+  `max-width: 100%`, `overflow: hidden` and `overflow-wrap: anywhere` on the command (a plain fixed-width spacer made the
+  body scroll sideways). Buttons are a centred, wrapping flex row at their natural width: no grid, no full-width buttons.
+- **Not ported:** releasing a runtime on tab close (the 2 h idle sweep does it).
 
 ## Concepts
 

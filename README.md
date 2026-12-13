@@ -89,8 +89,8 @@ The plugin also has a part for OpenCode Desktop (`gui.tsx`): a cube button in th
 start screen) opens the settings dialog with the same views as the terminal modal: switches and dropdowns for the
 settings, the allow/block/ENV/PATH list editors (back with the arrow or `Backspace`), and all sandboxes with wipe. Add,
 edit and confirm dialogs open on top of it. `<leader>o` (the `keybind` option; leader `ctrl+o`, option `leader`) and
-`/sandbox` open it. The network "ask" popup is **not** in the desktop app yet: with network out on `ask`, a new host
-times out and is refused there.
+`/sandbox` open it. With network out on `ask`, a new host opens a dialog (allow / reject once, always allow / block,
+keys `a r w b`, with a countdown) for the session on screen, plus a system notification.
 
 Build it once (the bundle is not committed, `dist/` is ignored), without installing anything in the plugin folder:
 
