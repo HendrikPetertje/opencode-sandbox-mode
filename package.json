@@ -1,6 +1,6 @@
 {
   "name": "@hendrikpeter/opencode-sandboxmode",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "OpenCode V2 plugin: runs the agent's shell commands in an OS sandbox (Seatbelt on macOS, bubblewrap on Linux)",
   "license": "MIT",
   "repository": {
