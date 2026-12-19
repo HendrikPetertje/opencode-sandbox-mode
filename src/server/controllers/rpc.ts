@@ -1,5 +1,6 @@
 import { SandboxMode } from '../../rpc.ts';
 import { isRecord } from '../../shared/values.ts';
+import { configFile } from '../../utils/config-file.ts';
 import { json } from '../../utils/json.ts';
 import { log, logError } from '../../utils/logs.ts';
 import type { Server } from '../context.ts';
@@ -37,6 +38,7 @@ export async function registerRpc(s: Server) {
     sandboxes: async (input) => listAllSandboxes(s, input as WindowInput),
     removeSandbox: async (input) => removeSandbox(s, input as SandboxInput),
     openFolder: async (input) => openKnownFolder(s, input as FolderInput),
+    configFile: async () => ({ path: configFile() }),
     log: async (input) => {
       const { event, pid, data } = input as LogInput;
       log(String(event ?? 'event'), { pid, ...(isRecord(data) ? data : {}) }, 'tui');

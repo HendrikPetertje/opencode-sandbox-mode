@@ -25,6 +25,7 @@ Options go in the plugin's entry in `opencode.jsonc`. All are optional. The ones
 | `allow` | `[]` | Global allowlist entries (regexes on `host:port`) |
 | `deny` | `[]` | Global blocklist entries (regexes on `host:port`) |
 | `askTimeoutSeconds` | `20` | How long the ask popup waits |
+| `iconOnly` | `false` | Desktop: the start screen's top bar button shows only its icon (the text moves into the tooltip) |
 | `logRetentionDays` | `7` | Days of logs to keep, counting today. The logs rotate once a day into `sandbox.YYYY-MM-DD.log` (and `tui.…`); rotated files older than this are deleted. `0` keeps everything |
 | `failDelaySeconds` | `4` | Pause before running unsandboxed when the sandbox can't start |
 | `keybind` | `"<leader>o"` | Opens the settings. You can also set `"sandbox-mode.open"` under `keybinds` in `cli.json` |

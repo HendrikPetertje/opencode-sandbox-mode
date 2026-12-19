@@ -4,8 +4,9 @@ import type { ProjectSettings, SettingRow } from '../shared/options.ts';
 import { isValid } from '../shared/patterns.ts';
 import { type SandboxInfo, sandboxReply } from '../shared/payload.ts';
 import { type ListView, list0, listEntries, listKey, listTitle } from '../shared/view.ts';
+import { createConfigFile } from './config-file.ts';
 import { baseName, shortPath } from './projects.ts';
-import type { App } from './state.ts';
+import { type App, RPC_ID } from './state.ts';
 import { heading, type RowSpec, table } from './table.ts';
 import { TONE, VALUE_COLOR } from './theme.ts';
 
@@ -65,6 +66,7 @@ export function createModal(app: App) {
       if (!Dialog.IsOpen(DIALOG_ID) && !Dialog.IsOpen('ask')) Dialog.Open(DIALOG_ID);
     }
   };
+  const configFile = createConfigFile(app.ctx, RPC_ID, over);
   const menu = async (anchorKey: string, items: MenuEntry[]) =>
     Menu.OpenAsync({ anchorKey, side: 'bottom', align: 'end', items });
 
@@ -469,6 +471,15 @@ export function createModal(app: App) {
         ui.frame(
           { direction: 'row', px: 8, py: 6, gap: 4, align: 'center', border: 'border-weak', borderSides: [1, 0, 0, 0] },
           [
+            ui.button({
+              key: 'sb-config',
+              icon: 'edit',
+              text: 'opencode.jsonc',
+              size: 'small',
+              variant: 'ghost',
+              help: 'Open opencode.jsonc, where the plugin options are',
+              onPress: () => void configFile.open(app.routed()),
+            }),
             ui.spacer({ grow: 1 }),
             ...(list
               ? [

@@ -94,7 +94,9 @@ export function createState(ctx: WindowContext) {
       ...input,
     });
     if (!reply.ok) throw new Error(reply.error ?? `HTTP ${reply.status}`);
-    return reply.json;
+    // The host wraps a method's result as `{ output }`.
+    const output = field(reply.json, 'output');
+    return output === undefined ? reply.json : output;
   };
   const apply = (target: Target, reply: unknown) => {
     const payload = payloadIn(reply);

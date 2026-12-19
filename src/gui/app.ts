@@ -37,6 +37,8 @@ export function setupApp(ctx: WindowContext) {
   });
 
   // On the start screen, where there is no session: it works on the project picked in the dialog.
+  // The `iconOnly` option: the start screen's top bar shows only the icons (the text moves into the tooltip).
+  const iconOnly = ctx.options.iconOnly === true;
   ctx.AddSlot({
     id: 'home',
     at: 'titlebar.end',
@@ -46,16 +48,18 @@ export function setupApp(ctx: WindowContext) {
       app.ensure(target);
       return view.Memo('home', `${app.version()}:${app.project()}`, () => {
         const on = app.state(target)?.enabled ?? false;
-        return ui.button({
+        const common = {
           key: 'sb-home',
           icon: on ? 'cube' : 'cube-off',
-          text: `Sandbox ${on ? 'on' : 'off'}`,
           size: 'small',
           variant: 'ghost',
           pressed: on,
-          help: 'Sandbox settings',
+          help: `Sandbox ${on ? 'on' : 'off'} · settings`,
           onPress: modal.open,
-        });
+        } as const;
+        return iconOnly
+          ? ui.iconButton({ ...common, label: 'Sandbox' })
+          : ui.button({ ...common, text: `Sandbox ${on ? 'on' : 'off'}` });
       });
     },
   });
