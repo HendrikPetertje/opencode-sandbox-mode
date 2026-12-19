@@ -69,7 +69,9 @@ describe('log rotation', () => {
 
   test('the retention is configurable, and 0 keeps everything', () => {
     for (const age of [1, 2, 3]) write(`sandbox.${dayOf(daysAgo(age))}.log`, 'x\n', daysAgo(age));
-    expect(cleanLogs(now, 2)).toEqual([`sandbox.${dayOf(daysAgo(2))}.log`, `sandbox.${dayOf(daysAgo(3))}.log`].sort());
+    expect(cleanLogs(now, 2).sort()).toEqual(
+      [`sandbox.${dayOf(daysAgo(2))}.log`, `sandbox.${dayOf(daysAgo(3))}.log`].sort(),
+    );
     expect(files()).toEqual([`sandbox.${dayOf(daysAgo(1))}.log`]);
     write(`sandbox.${dayOf(daysAgo(400))}.log`, 'x\n', daysAgo(400));
     expect(cleanLogs(now, 0)).toEqual([]);
