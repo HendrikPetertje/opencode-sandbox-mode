@@ -1,9 +1,10 @@
 {
-  "extends": "./tsconfig.json",
+  "extends": "@opencode/plugin/gui-experimental/tsconfig.json",
   "compilerOptions": {
-    "jsxImportSource": "solid-js",
-    "lib": ["ESNext", "DOM", "DOM.Iterable"],
-    "types": ["node", "vite/client"]
+    "allowImportingTsExtensions": true,
+    "skipLibCheck": true,
+    "checkJs": false,
+    "allowJs": false
   },
-  "include": ["gui.tsx", "src/gui/**/*", "src/shared/**/*", "src/rpc.ts"]
+  "include": ["src/gui/**/*", "src/shared/**/*"]
 }

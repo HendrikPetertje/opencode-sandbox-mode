@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: scripts/release.sh <patch|minor|major>
-# Bumps package.json, makes a GPG-signed release commit and a GPG-signed tag.
+# Bumps package.json and gui/plugin.toml (the desktop manifest carries the version too), makes a GPG-signed release commit and a GPG-signed tag.
 # Pushing is left to you; the publish workflow only runs for the pushed tag.
 set -euo pipefail
 
@@ -33,7 +33,11 @@ if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
   exit 1
 fi
 
-git add package.json
+sed -i.bak -E "s/^version = \".*\"/version = \"$version\"/" gui/plugin.toml
+rm -f gui/plugin.toml.bak
+grep -q "^version = \"$version\"" gui/plugin.toml || { echo "could not set the version in gui/plugin.toml" >&2; git checkout -- package.json gui/plugin.toml; exit 1; }
+
+git add package.json gui/plugin.toml
 git commit -S -m "release: $tag"
 git tag -s "$tag" -m "$tag"
 

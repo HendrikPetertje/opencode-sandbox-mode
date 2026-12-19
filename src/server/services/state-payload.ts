@@ -26,6 +26,7 @@ export async function statePayload(s: Server, input: { sessionID?: string; direc
     rows: SETTING_ROWS,
     files: { home: homeDir(directory), exists: hasProjectFiles(directory) },
     sandboxCount: countSandboxes(),
+    home: homedir(),
     stateDir: stateDir(),
     stateDirLabel: stateDir().startsWith(`${homedir()}/`) ? `~/${stateDir().slice(homedir().length + 1)}` : stateDir(),
     command: { name: COMMAND, prefix: PREFIX, placeholder: PREFIX_PLACEHOLDER, guide: guide() },

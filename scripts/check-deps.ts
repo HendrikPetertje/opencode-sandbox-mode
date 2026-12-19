@@ -7,7 +7,8 @@ import { Glob } from 'bun';
 
 const root = new URL('..', import.meta.url).pathname;
 const pkg = JSON.parse(readFileSync(`${root}package.json`, 'utf8'));
-const peers = new Set(Object.keys(pkg.peerDependencies ?? {}));
+// `@opencode/ui` is a module the desktop app itself provides to plugin folders; it is no npm package.
+const peers = new Set([...Object.keys(pkg.peerDependencies ?? {}), '@opencode/ui']);
 
 /** `@opencode/plugin/gui` -> `@opencode/plugin`, `solid-js/web` -> `solid-js` */
 const packageOf = (specifier: string) =>
@@ -23,7 +24,6 @@ const problems: string[] = [];
 const sources = [
   'index.ts',
   'tui.tsx',
-  'gui.tsx',
   ...[...new Glob('src/**/*.{ts,tsx}').scanSync({ cwd: root })].filter((file) => !file.endsWith('.test.ts')),
 ];
 for (const file of sources) {
@@ -36,12 +36,12 @@ for (const file of sources) {
   }
 }
 
-const bundle = `${root}dist/gui-experimental.cjs`;
+const bundle = `${root}gui/init.js`;
 let required: string[] = [];
 try {
   required = [...readFileSync(bundle, 'utf8').matchAll(/require\(\s*"([^"]+)"\s*\)/g)].map((match) => match[1]);
 } catch {
-  problems.push('dist/gui-experimental.cjs is missing: run `bun run build` first');
+  problems.push('gui/init.js is missing: run `bun run build` first');
 }
 for (const specifier of new Set(required)) {
   if (external(specifier) && !peers.has(packageOf(specifier))) {

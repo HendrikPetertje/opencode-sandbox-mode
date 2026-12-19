@@ -20,7 +20,7 @@ is also a place for you to work in, not only for the agent.
 
 ## Requirements
 
-- OpenCode V2
+- OpenCode 2.6.4 or newer (see [Compatibility](#compatibility))
 - macOS (Seatbelt ships with the OS), or Linux with
   [bubblewrap](https://github.com/containers/bubblewrap) (`apt install bubblewrap`). Ask mode on Linux also needs
   `python3` or `node` (see [Linux](docs/security-model.md#linux)).
@@ -28,6 +28,16 @@ is also a place for you to work in, not only for the agent.
 - Optional: the [auto-mode](https://github.com/HendrikPetertje/opencode-auto-mode) plugin, which supports sandbox-mode
   (see [auto-mode](docs/security-model.md#works-with-auto-mode))
 - Optional, for `oc-sandbox`: bun, or node 24+
+
+## Compatibility
+
+Version 2.0 needs **OpenCode 2.6.4 or newer**. Check yours with `opencode --version`.
+
+- The server and terminal parts use `@opencode/plugin` 2.6 (`peerDependencies` says `^2.6.4`).
+- The desktop part is written for the Rust desktop app (plugin contract 1.22, OpenCode 2.6.x). OpenCode dropped the
+  Electron `@opencode/plugin/gui` API in 2.6, and the desktop app no longer loads Electron GUI bundles, so the
+  desktop part of version 1.x does nothing there.
+- On an older OpenCode, stay on version 1.x (git tag `v1.0.1`, or `@hendrikpeter/opencode-sandboxmode@1`).
 
 ## Installation
 
@@ -98,22 +108,22 @@ Every setting, with the keys of the modal, is in [Settings](docs/settings.md).
 
 ## Desktop app
 
-The plugin also has a part for OpenCode Desktop (`gui.tsx`): a cube button in the session header (the titlebar on the
-start screen) opens the settings dialog with the same views as the terminal modal: switches and dropdowns for the
-settings, the allow/block/ENV/PATH list editors (back with the arrow or `Backspace`), and all sandboxes with wipe. Add,
-edit and confirm dialogs open on top of it. `<leader>o` (the `keybind` option; leader `ctrl+o`, option `leader`) and
-`/sandbox` open it. With network out on `ask`, a new host opens a dialog (allow / reject once, always allow / block,
-keys `a r w b`, with a countdown) for the session on screen, plus a system notification.
+The plugin also has a part for OpenCode Desktop (OpenCode 2.6.4 or newer): a cube button in the session header (the
+titlebar on the start screen) opens the settings dialog: a table of settings (click a row to change it), the
+allow/block/ENV/PATH lists (click an entry to edit, remove or move it) and all sandboxes with wipe. On the start screen
+the dialog starts with a project row: pick one of your recent projects, and the settings you make apply to that
+project, also once you open a session in it. A hotkey chord from the `keybind` option (for example `mod+shift+o`; the
+`<leader>` forms are terminal only) and `/sandbox` open it. With network out on `ask`, a new host opens a dialog (allow /
+reject once, always allow / block, with a countdown) for the session on screen, plus a system notification.
 
-From npm the bundle is included. From git, build it once (the bundle is not committed, `dist/` is ignored):
+From npm the bundle is included. From git, build it once (the bundle `gui/init.js` is not committed):
 
 ```bash
 cd ~/.config/opencode/configured-plugins/sandbox-mode
 bun install && bun run build
 ```
 
-Then restart OpenCode once so its background service offers the desktop part (check `opencode api get /api/plugin`:
-the plugin lists `"gui": true`). Rebuild after changing the desktop part (`gui.tsx`, `src/gui`); the open windows reload by themselves.
+Restart OpenCode after a build; the plugin's `gui/plugin.toml` is what the desktop app loads.
 
 ## Documentation
 

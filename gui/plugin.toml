@@ -1,0 +1,8 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "sandbox-mode"
+name = "Sandbox mode"
+version = "1.0.1"
+contract = "1.22"
+entry = "init.js"
+description = "Runs the agent's shell commands in an OS sandbox; this is its settings dialog, header button and network questions."
+capabilities = ["server-rpc"]

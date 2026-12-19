@@ -69,6 +69,8 @@ export interface Payload {
   /** The sandbox home of this project and whether the sandbox left any files for it. */
   files?: { home: string; exists: boolean };
   sandboxCount?: number;
+  /** The user's home folder, so a window can show paths with `~`. */
+  home?: string;
   /** The state folder, and the same with the home folder as `~`. */
   stateDir?: string;
   stateDirLabel?: string;

@@ -9,10 +9,10 @@ in step with behaviour changes: a setting or option is documented in
 
 ## What it is
 
-An OpenCode **V2** plugin (`@opencode/plugin` 2.3.x, V1 is not supported) that
+An OpenCode **V2** plugin (`@opencode/plugin` 2.6.4+, V1 is not supported) that
 runs the agent's `shell` tool inside an OS sandbox: Seatbelt (`sandbox-exec`)
 on macOS, bubblewrap (`bwrap`) on Linux. Opt-in per project. Three halves from one
-package (`package.json` `exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`, `./gui-experimental` -> `dist/gui-experimental.cjs`, built from `gui.tsx`):
+package (`package.json` `exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`, `./gui-experimental` -> `gui/plugin.toml`, whose `init.js` is built from `src/gui/entry.ts`):
 
 - **Server half** (`index.ts` + `src/server`): wraps shell commands (`shell.hook("create.before")`),
   runs one network proxy per session for "ask" mode, checks `webfetch` hosts,
@@ -21,7 +21,7 @@ package (`package.json` `exports`: `.` -> `index.ts`, `./tui` -> `tui.tsx`, `./g
 - **TUI half** (`tui.tsx` + `src/tui`): footer cube icon, settings modal with list editors,
   the "ask" popup, notifications. It has **no access to server options or
   state** and talks to the server only through the RPC in `src/rpc.ts`.
-- **GUI half** (`gui.tsx` + `src/gui`, OpenCode Desktop): header/titlebar cube and the settings dialog. See "Desktop GUI half".
+- **GUI half** (`gui/` + `src/gui`, OpenCode Desktop): header/titlebar cube and the settings dialog. See "Desktop GUI half".
 
 Registered in `~/.config/opencode/opencode.jsonc` as
 `{ "package": "./configured-plugins/sandbox-mode", "options": { ... } }`, before
@@ -34,31 +34,30 @@ user commits and pushes himself (GPG signing), agents never commit. It is also p
 ## Local development
 
 `bun install` once (dev copies of the host-provided packages `@opencode/plugin`, `@opencode/theme`, `@opentui/*` and
-`solid-js` are installed for type checks and the build; at runtime the host provides them, so they are
+`solid-js` are installed for type checks; at runtime the host provides them, so they are
 `peerDependencies`). Then:
 
 | Command | What it does |
 |---|---|
 | `bun test` | unit tests (`src/tests/*.test.ts`, `src/oc-sandbox-shell-exec/index.test.ts`) |
-| `bun run typecheck` | `tsc` twice: `tsconfig.json` (server, shared, utils, TUI; OpenTUI's JSX) and `tsconfig.gui.json` (GUI; Solid DOM JSX) |
+| `bun run typecheck` | `tsc` twice: `tsconfig.json` (server, shared, utils, TUI; OpenTUI's JSX) and `tsconfig.gui.json` (GUI; the desktop's `@opencode/ui` node builders, no JSX) |
 | `bun run check` / `lint` / `format` | Biome (`biome.json`: spaces, single quotes, lineWidth 120; markdown is left alone). `noExplicitAny` and `noNonNullAssertion` are **errors**: type unknowns with `unknown` and the helpers in `src/shared/values.ts` (`field`, `isRecord`, `oneOf`, `stringList`); a `!` is only allowed with a `biome-ignore` comment that says why it can't be null (tests use `defined()` from `src/tests/helpers.ts`). `format` writes |
-| `bun run build` | `vite build` -> `dist/gui-experimental.cjs` (git-ignored; rebuild after a clone and after any GUI change) |
+| `bun run build` | `scripts/build-gui.ts` (`Bun.build`) -> `gui/init.js` (git-ignored; rebuild after a clone and after any GUI change) |
 | `bun run check:deps` | every package the source imports is a peerDependency, and the GUI bundle only requires those |
 | `bun run verify` | typecheck + check + test + build + check:deps; run before committing |
 
-Two JSX runtimes live in one package, so a file belongs to exactly one half: `src/tui` imports `@opentui/*`,
-`src/gui` imports `solid-js` DOM and `@opencode/plugin/gui`. `src/shared` must stay free of Node APIs (the GUI bundle
+A file belongs to exactly one half: `src/tui` imports `@opentui/*` (Solid), `src/gui` imports `@opencode/ui` (plain node builders). `src/shared` must stay free of Node APIs (the GUI bundle
 imports it); Node code goes in `src/utils` or `src/server`.
 
 ## File map
 
-Entries stay in the package root because `package.json` `exports` and `vite.config.ts` point at them.
+Entries stay in the package root because `package.json` `exports` point at them.
 
 | Path | Role |
 |---|---|
 | `index.ts` | Server entry. Creates the `Server`, registers the controllers in order, returns the dispose. No logic. |
 | `tui.tsx` | TUI entry: `Plugin.define({ id, setup: setupApp })`. |
-| `gui.tsx` | GUI entry: `Plugin.define({ ...declarations, setup: setupApp })`. `vite.config.ts` bundles it. |
+| `gui/` | `plugin.toml` (desktop manifest, `server-rpc` capability), `icons/cube*.svg`, and the built `init.js`. `src/gui/entry.ts` is bundled into it. |
 | `src/rpc.ts` | `Rpc.define`: methods `state`, `toggle`, `setSetting`, `listAdd`, `listEdit`, `listRemove`, `listPromote`, `answer`, `release`, `removeFiles`, `sandboxes`, `removeSandbox`, `openFolder`, `log`; events `changed`, `ask`, `failed`, `halted`. Loose `{type:"object"}` schemas. The only thing the halves share besides `src/shared`. |
 | `src/shared/` | Used by the server and the windows; pure, no Node APIs. `patterns.ts` (allow/block entries are **regexes on `host:port`**, case-insensitive; `judge`: block wins, then allow, else `ask`; `exact(target)` is what the popup saves), `env.ts` (the "Forward ENV variables" rules: `BASE_ENV`, `NEVER_ENV` (`OPENCODE_*`), `isValidEnvPattern`, `envMatches`, `forwardedEnv`, and the `PATH` rules: `PathRules`, `isValidPathEntry`, `sanitizePathLists`, `mergePathRules`), `options.ts` (`parseOptions`, `ProjectSettings`, `SETTING_ROWS`, `adjust`, `linkNetwork`, `fillSettings`, `DEFAULT_CREDENTIALS`, `DEFAULT_RETENTION_DAYS`), `payload.ts` (the `state` RPC payload as the windows see it: `Payload`, `Lists`, `AskInfo`, `SandboxInfo`, the answer `Choice`s), `view.ts` (`ListView`, `listKey`, `listTitle`, `list0`, `VALUE_TONE`, `DOUBLE_TAP_MS`, `errorText`). |
 | `src/utils/` | Node helpers: `paths.ts` (`stateDir()` respects `XDG_STATE_HOME`, `projectHash`, `expandHome`, `real` (resolves symlinks of the nearest existing parent; Seatbelt needs `/private/var`, not `/var`), `isInside`, `configDir`, `lockedPaths`, `linkIntoHome`), `logs.ts` (`log` / `logError` for `sandbox.log`; `appendLog`: one current file per log, rotated when a line of a new day is written (`<name>.YYYY-MM-DD.log`), then `cleanLogs` deletes the plugin's own dated files that are `logRetentionDays` or more old; `GLOBAL_KEY`), `path-filter.ts` (`filterPath`: `pathDrop` / `pathPrepend` / `pathAppend` applied to `PATH`), `timeout.ts`, `json.ts`, `open-folder.ts`. |
@@ -71,42 +70,41 @@ Entries stay in the package root because `package.json` `exports` and `vite.conf
 | `src/server/controllers/` | Entry points; parse input, call a service. `rpc.ts` (registers the RPC and this copy in `shared.copies`), `tool-hooks.ts` (`execute.before/after`, shell `create.before`), `permission-hooks.ts` (config lock, webfetch), `transforms.ts` (skill, MCP), `timers.ts` (idle sweep, heartbeat, exit hook). |
 | `src/oc-sandbox-shell-exec/` | **Everything for `oc-sandbox`** (commands you run from your own terminal). It stays at this path because users `source` its `oc-sandbox.sh` from their shell profile. `config.ts`: all names, texts and knobs (command name, prefix, env allowlist, usage, install line, the guide the modal shows). `index.ts`: `ExternalProject` (what a heartbeat publishes per project), `readExternal`, `parseArgs`, `pickProject`, `invocation`, `run`. `cli.ts`: entry. `oc-sandbox.sh`: the sourced shell function (bun, else node 24). Tests: `index.test.ts`. The server side (per-project proxy, `decideExternal`, the `external` part of the heartbeat) is in `services/network.ts` and `services/heartbeat.ts`. |
 | `src/tui/` | `app.tsx` (registers the footer slot and the open command, event listeners, ticker, tab release), `state.ts` (store, RPC glue, `changed` events), `asks.tsx` (the ask popup queue), `actions.ts` (dialog flows: copy command, wipe, remove files, prompt), `theme.ts` (icons, palette, sizes), `components/` (`Modal`, `SettingsView`, `ListEditor`, `SandboxesView`, `AskPopup`, `FooterIcon`). No Node/filesystem access: folders are opened and `tui.log` is written by the server through RPC. |
-| `src/gui/` | `app.tsx` (registrations), `state.ts`, `asks.tsx`, `theme.ts`, `declarations.ts` (icons, the `Ctx` type), `leader.ts` (leader-key shortcuts on the document), `icons/`, `components/` (`Modal`, `keys.ts`, `SettingsView`, `ListEditor`, `SandboxesView`, `AskDialog`). |
+| `src/gui/` | `entry.ts`, `app.ts` (registrations), `state.ts` (RPC glue, targets, recent projects), `modal.ts` (the settings dialog), `asks.ts` (the network question), `table.ts` (the card table), `projects.ts`, `theme.ts`. |
 | `src/tests/`, `src/**/*.test.ts` | `bun test`: patterns, options, profiles, proxy (CONNECT, SOCKS5), env and `PATH` rules, logs, project-tracked mode, the skill, a live Seatbelt run on macOS. No OpenCode imports. |
 
 Dependency direction: entries -> controllers / `app.tsx` -> services / components -> repositories / state -> `sandbox`,
 `utils`, `shared`. `shared` imports nothing above it; the server never imports `tui` or `gui`, and they never import it.
 
-## Desktop GUI half (`gui.tsx`)
+## Desktop GUI half (`gui/`)
 
-Experimental desktop API (`./gui-experimental`, https://opencode.ai/docs/build/plugins/gui). Same pattern as
-auto-mode (see its OUTLINE: build, loading gotchas, layout rules). Only the cube and the modal are ported.
+Rust desktop plugin API (contract 1.22, https://opencode.ai/docs/build/plugins/gui). Same pattern as auto-mode (see its
+OUTLINE: build, loading, layout rules, RPC unwrapping): `gui/plugin.toml` + a bundled `gui/init.js`, `server-rpc`
+capability, `Server.RpcAsync('sandbox-mode', method, input)` and `Server.OnEvent('rpc.sandbox-mode.<event>')`.
 
-- **Entry points:** `Slot` `session.header` (icon button, cube / crossed cube, `pressed` while on), `TitlebarItem` on the
-  start screen only, `Command` `/sandbox`. Icons are declared SVGs (`src/gui/icons/cube*.svg`, `ctx.icons`).
-- **Modal** (`ctx.dialogs.open` + `ctx.ui.Dialog`, `x-large`): three views in one component: settings, list editor
-  (`view`), all sandboxes (`sbx`). Sub-dialogs (`ctx.dialogs.prompt` / `confirm`) stack on top, so the modal is **not**
-  closed and reopened like in the TUI; `subOpen` makes the document key handler ignore keys meanwhile.
-- **Controls:** booleans are `ui.Switch`, `networkOut` / `networkIn` / `forwardEnvMode` / `storage` are `ui.Select`
-  (`CHOICES`), the rest is text that acts on click. On Linux `networkIn` and `localhost` stay text (linked network).
-- **Keys** on `document` (so footer clicks don't lose them): `j k gg G ctrl+d/u`, `h l space enter e o r a p dd -`;
-  back in sub views is the top-left arrow button and `Backspace` (`h` still works but is not advertised).
-- **Server additions for the windows (TUI and GUI):** the `state` payload carries `stateDir`, `stateDirLabel` and `command` (`name`, `prefix`,
-  `placeholder`, `guide`), because a window has no filesystem/env. `setSetting` accepts `value` (exact value, used by
-  the dropdowns; loops `adjust` so the Linux network linking still applies) next to `step` (TUI cycling).
-- **Window code can't use Node:** only pure modules are imported at runtime (`patterns.ts`, `env.ts` validators);
-  open-folder uses `ctx.desktop.reveal` (falls back to copying the path), clipboard `ctx.system.copy`.
-- **Windows never touch the machine:** the RPC `openFolder` (only `state` or `tracked`, never an arbitrary path) and
-  `log` exist so the TUI and the GUI follow the same access pattern: anything that needs Node runs on the server.
-- **Ask dialog:** like the TUI's `syncAsks`, `apply` diffs `state.asks` for the current session into an `asks` signal;
-  fresh ones notify (`ctx.attention.notify`, `id` = ask id so one window notifies), `showNextAsk` opens one
-  `ctx.dialogs.open` dialog for an ask whose session (or root) is on screen, and a 500 ms ticker drives the countdown and
-  re-checks after a session switch. Gone asks close their dialog (also when another window answered). Closing with
-  escape adds the ask to `dismissed`: it isn't reopened, the server refuses it on timeout. `failed` / `halted` are toasts.
-  Layout traps: the dialog is `size="fit"` (`large` left empty space) with one content box `width: min(520px, 70vw)`,
-  `max-width: 100%`, `overflow: hidden` and `overflow-wrap: anywhere` on the command (a plain fixed-width spacer made the
-  body scroll sideways). Buttons are a centred, wrapping flex row at their natural width: no grid, no full-width buttons.
+- **Entry points:** `AddSlot` `session.header` (cube / crossed cube icon button), `AddSlot` `titlebar.end` (only without
+  a routed session), `AddCommand` `/sandbox` (+ `keybind` chord). Icons are `gui/icons/cube*.svg`. No document key
+  listener exists, so everything is mouse driven.
+- **Targets:** every RPC call carries a `Target` (`sessionID` + `directory`). In a session it is the routed session; on the
+  start screen it is the project the user picked (`Store.Value('project')`, default the newest recent project; recent =
+  `Sessions.List()` folders by `updated`). Before, the home screen sent nothing and the server fell back to its own
+  folder, so settings made there never reached the project's sessions. Payloads are kept per target (`keyOf`).
+- **Dialog** (`AddDialog` `settings`, `x-large`): one dialog, three screens held in `modal.ts` (settings, a list, all
+  sandboxes), header fixed and body scrolling. Rows are `table.ts` cards: whole row pressable, hover, hairlines,
+  `ON`/`OFF`. Choices cycle with `step` on click; list entries and wipes use a `Menu` anchored on the row key. Extra
+  rows ("Edit the ENV list", "Open .opencode-sandbox") replace the TUI's `e` / `o` keys.
+- **Host dialogs** (`Dialog.PromptAsync` / `ConfirmAsync`) may close the plugin's dialog; `over()` reopens it with the
+  screen it had unless the ask dialog took over. A plugin has one open dialog at a time, so a network question
+  replaces the settings dialog.
+- **Ask dialog** (`AddDialog` `ask`): `asks.ts` diffs `payload.asks` of what is on screen, notifies fresh ones
+  (`Notifications.Notify`, `id` = ask id), opens the next for a session on screen, and ticks every second for the
+  countdown while any ask is open. Esc adds it to `dismissed` (the server refuses it on timeout).
+- **Server additions for the windows:** the `state` payload carries `home`, `stateDir`, `stateDirLabel` and `command`,
+  because a window has no filesystem/env. `setSetting` accepts `value` next to `step`.
+- **Windows never touch the machine:** anything needing Node runs on the server through the RPC.
 - **Not ported:** releasing a runtime on tab close (the 2 h idle sweep does it).
+- **Unverified in the live app:** dialog `title` is left out (the body draws its own heading); whether `Dialog.Prompt`
+  closes the plugin's dialog.
 
 ## Concepts
 
@@ -414,7 +412,7 @@ The plugins never import each other; they meet on `globalThis`:
 - **Pure modules + thin glue**: logic in `src/shared`, `src/utils` and `src/server/sandbox` without OpenCode imports,
   tested in `src/tests`; controllers stay thin and entries have no logic.
 - **Survive hot reloads**: see above; give new state fields `??=` defaults.
-- **Never shadow Solid imports** (`on` is imported as `track`).
+- **Never shadow Solid imports** in the TUI (`on` is imported as `track`).
 - **No `find`** in any tooling or docs examples (user rule); use `fd`/`rg`.
 
 ## Testing
@@ -440,7 +438,7 @@ Its podman VM clock is skewed: apt needs
 ## Releasing
 
 Published as `@hendrikpeter/opencode-sandboxmode` on npm (`package.json` `files` is an allowlist: entries, `src` without
-tests, `skills/`, `dist/`, `OUTLINE.md`). Releases are signed git tags:
+tests, `skills/`, `gui/`, `OUTLINE.md`). Releases are signed git tags:
 
 1. `scripts/release.sh <patch|minor|major>` (on `main`, clean, in sync): runs `bun run verify`, bumps `package.json`,
    makes a GPG-signed commit and tag `vX.Y.Z`. It never pushes.

@@ -13,19 +13,18 @@
   "files": [
     "index.ts",
     "tui.tsx",
-    "gui.tsx",
     "src",
     "!src/**/*.test.ts",
     "!src/tests",
     "skills",
-    "dist",
+    "gui",
     "OUTLINE.md"
   ],
   "type": "module",
   "exports": {
     ".": "./index.ts",
     "./tui": "./tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs"
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "scripts": {
     "test": "bun test",
@@ -33,27 +32,26 @@
     "lint": "biome lint",
     "format": "biome format --write",
     "check": "biome check",
-    "build": "vite build",
+    "build": "bun scripts/build-gui.ts",
     "verify": "bun run typecheck && bun run check && bun test && bun run build && bun run check:deps",
-    "check:deps": "bun scripts/check-deps.ts"
+    "check:deps": "bun scripts/check-deps.ts",
+    "prepack": "bun run build"
   },
   "peerDependencies": {
-    "@opencode/plugin": "^2.3.0",
+    "@opencode/plugin": "^2.6.4",
     "@opentui/core": ">=0.8.4",
     "@opentui/solid": ">=0.8.4",
     "solid-js": ">=1.9.0"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
-    "@opencode/plugin": "2.5.1",
-    "@opencode/theme": "2.5.1",
-    "@opentui/core": "0.9.17",
-    "@opentui/solid": "0.9.17",
-    "@types/bun": "1.4.5",
+    "@opencode/plugin": "2.6.4",
+    "@opencode/theme": "2.6.4",
+    "@opentui/core": "0.9.19",
+    "@opentui/solid": "0.9.19",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
     "solid-js": "^1.9.0",
-    "typescript": "7.0.2",
-    "vite": "^7.0.0",
-    "vite-plugin-solid": "^2.11.0"
+    "typescript": "7.1.2"
   }
 }

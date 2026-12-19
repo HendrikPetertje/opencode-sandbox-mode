@@ -6,6 +6,10 @@ the project of the current session and are remembered for it. Where they are sto
 
 ## The modal
 
+The keys below are for the terminal. In the desktop app everything is clicked: a row changes its setting or opens a
+list, an entry opens a menu (edit, remove, move to the global list), and "Edit the ENV list" and "Open
+.opencode-sandbox" are rows of their own. On the start screen a "Project" row picks the project the settings apply to.
+
 | Key | Action |
 | --- | --- |
 | `j` / `k` | move |
