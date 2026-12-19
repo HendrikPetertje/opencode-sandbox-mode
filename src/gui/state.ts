@@ -65,11 +65,19 @@ export function createState(ctx: WindowContext) {
     return session ? { id: session.id, directory: session.directory } : undefined;
   };
   const recent = () => recentProjects(Sessions.List());
-  /** The picked project while it is still a recent one, else the most recent. */
+  /** The last active project (the newest recent one), unless the user picked another while it was the last active. */
   const project = (): string | undefined => {
     const list = recent();
-    const choice = picked.Get();
-    return choice && list.some((p) => p.directory === choice) ? choice : list[0]?.directory;
+    const latest = list[0]?.directory;
+    try {
+      const saved: unknown = JSON.parse(picked.Get() || 'null');
+      const choice = field(saved, 'choice');
+      if (field(saved, 'latest') === latest && typeof choice === 'string' && list.some((p) => p.directory === choice))
+        return choice;
+    } catch {
+      // An old or broken value: fall back to the last active project.
+    }
+    return latest;
   };
   const current = (): Target => {
     const session = routed();
@@ -156,7 +164,7 @@ export function createState(ctx: WindowContext) {
     recent,
     project,
     setProject: (directory: string) => {
-      picked.Set(directory);
+      picked.Set(JSON.stringify({ choice: directory, latest: recent()[0]?.directory }));
       changed.Fire();
     },
     onScreen,

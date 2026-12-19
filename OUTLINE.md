@@ -86,8 +86,8 @@ capability, `Server.RpcAsync('sandbox-mode', method, input)` and `Server.OnEvent
   a routed session), `AddCommand` `/sandbox` (+ `keybind` chord). Icons are `gui/icons/cube*.svg`. No document key
   listener exists, so everything is mouse driven.
 - **Targets:** every RPC call carries a `Target` (`sessionID` + `directory`). In a session it is the routed session; on the
-  start screen it is the project the user picked (`Store.Value('project')`, default the newest recent project; recent =
-  `Sessions.List()` folders by `updated`). Before, the home screen sent nothing and the server fell back to its own
+  start screen it is the project the user picked (`Store.Value('project')`; the default is the last active project, the newest of `Sessions.List()` by `updated`, and a
+  pick only holds while that stays the last active one). Before, the home screen sent nothing and the server fell back to its own
   folder, so settings made there never reached the project's sessions. Payloads are kept per target (`keyOf`).
 - **Dialog** (`AddDialog` `settings`, `x-large`): one dialog, three screens held in `modal.ts` (settings, a list, all
   sandboxes), header fixed and body scrolling. Rows are `table.ts` cards: whole row pressable, hover, hairlines,
