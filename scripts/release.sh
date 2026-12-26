@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: scripts/release.sh <patch|minor|major>
 # Bumps package.json and gui/plugin.toml (the desktop manifest carries the version too), makes a GPG-signed release commit and a GPG-signed tag.
-# Pushing is left to you; the publish workflow only runs for the pushed tag.
+# Then pushes main and the tag atomically; the publish workflow only runs for the pushed tag.
 set -euo pipefail
 
 level="${1:-}"
@@ -45,5 +45,5 @@ git verify-commit HEAD
 git verify-tag "$tag"
 
 echo
-echo "Created signed commit and tag $tag. Publish with:"
-echo "  git push --atomic origin main $tag"
+echo "Created signed commit and tag $tag. Pushing main and the tag."
+git push --atomic origin main "$tag"
